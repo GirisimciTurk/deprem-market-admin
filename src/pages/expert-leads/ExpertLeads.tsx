@@ -77,13 +77,8 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   lisans: 'Lisans / Ruhsat',
   diger: 'Diğer Belge',
 }
-const MEMBERSHIP_LABELS: Record<string, string> = {
-  none: 'Standart (ücretsiz liste)',
-  basic: 'Temel Üyelik',
-  premium: 'Üst Üyelik (öne çıkar)',
-}
-// Paket başına izin verilen EK hizmet bölgesi (backend MEMBERSHIP_REGION_LIMITS ile eş).
-const REGION_LIMITS: Record<string, number> = { none: 1, basic: 3, premium: 10 }
+// Her uzmana izin verilen EK hizmet bölgesi (backend EXPERT_REGION_LIMIT ile eş).
+const EXPERT_REGION_LIMIT = 3
 // Belge–uzmanlık eşleşmesi (backend src/lib/expert-config.ts ile eş tutulmalı).
 const SPEC_REQUIRED_DOCS: Record<string, string[]> = {
   risk_tespit: ['diploma', 'oda'], guclendirme: ['diploma', 'oda'], statik_proje: ['diploma', 'oda'],
@@ -134,7 +129,8 @@ interface ExpertLead {
   slug?: string | null
   is_published?: boolean
   published_at?: string | null
-  membership_tier?: 'none' | 'basic' | 'premium'
+  // Kartı oluşturan müşteri hesabı (uzman kendi kartını hesabından düzenler).
+  customer_id?: string | null
 }
 
 function statusMeta(status: LeadStatus): StatusMeta {
@@ -162,7 +158,6 @@ interface ProfileDraft {
   show_email: boolean
   slug: string
   documents: ExpertDoc[]
-  membership_tier: 'none' | 'basic' | 'premium'
   verified_specializations: string[]
   service_regions: { city: string; district?: string }[]
 }
@@ -176,7 +171,6 @@ function toDraft(l: ExpertLead): ProfileDraft {
     show_email: l.show_email ?? false,
     slug: l.slug ?? '',
     documents: Array.isArray(l.documents) ? l.documents : [],
-    membership_tier: l.membership_tier ?? 'none',
     verified_specializations: Array.isArray(l.verified_specializations)
       ? l.verified_specializations
       : (l.specializations ?? []),
@@ -248,7 +242,7 @@ export default function ExpertLeads() {
       notify(
         'is_published' in vars
           ? vars.is_published
-            ? 'Profil yayınlandı — dizinde görünür.'
+            ? 'Profil doğrulandı ve yayınlandı — dizinde görünür.'
             : 'Profil yayından kaldırıldı.'
           : 'Profil kaydedildi.'
       )
@@ -286,7 +280,6 @@ export default function ExpertLeads() {
       show_phone: profile.show_phone,
       show_email: profile.show_email,
       documents: profile.documents,
-      membership_tier: profile.membership_tier,
       verified_specializations: profile.verified_specializations,
       service_regions: profile.service_regions.filter((r) => r.city?.trim()),
       ...(profile.slug ? { slug: profile.slug } : {}),
@@ -306,7 +299,8 @@ export default function ExpertLeads() {
             show_phone: profile.show_phone,
             show_email: profile.show_email,
             documents: profile.documents,
-            membership_tier: profile.membership_tier,
+            verified_specializations: profile.verified_specializations,
+            service_regions: profile.service_regions.filter((r) => r.city?.trim()),
             ...(profile.slug ? { slug: profile.slug } : {}),
           }
         : {}),
@@ -518,9 +512,9 @@ export default function ExpertLeads() {
                                 Yayında
                               </span>
                             )}
-                            {lead.membership_tier === 'premium' && (
-                              <span className="badge badge--warning" style={{ fontSize: '0.66rem' }}>
-                                ★ Üst
+                            {lead.customer_id && (
+                              <span className="badge badge--neutral" style={{ fontSize: '0.66rem' }} title="Uzman kartını kendi hesabından düzenleyebilir">
+                                Hesaba bağlı
                               </span>
                             )}
                           </div>
@@ -610,6 +604,11 @@ export default function ExpertLeads() {
                   >
                     {PROVIDER_LABELS[selected.provider_type] ?? 'Mühendis'}
                   </span>
+                  {selected.customer_id && (
+                    <span className="badge badge--neutral" style={{ fontSize: '0.66rem' }} title="Uzman kartını kendi hesabından düzenleyebilir">
+                      Hesaba bağlı
+                    </span>
+                  )}
                 </strong>
                 <div className="muted" style={{ fontSize: '0.82rem' }}>{selected.title || '—'}</div>
               </div>
@@ -685,7 +684,7 @@ export default function ExpertLeads() {
                 </ul>
               </div>
               <p className="muted" style={{ fontSize: '0.72rem', marginTop: '6px' }}>
-                Doğrulama "Profili Kaydet" veya "Yayınla" ile kaydedilir.
+                Doğrulama "Profili Kaydet" veya "Doğrula ve yayınla" ile kaydedilir.
               </p>
             </div>
 
@@ -788,25 +787,6 @@ export default function ExpertLeads() {
                     style={{ width: '100%' }}
                   />
                 </div>
-                <div>
-                  <label className="muted" style={{ fontSize: '0.78rem', display: 'block', marginBottom: '4px' }}>
-                    Üyelik Paketi
-                  </label>
-                  <select
-                    value={profile.membership_tier}
-                    onChange={(e) =>
-                      setProfile({
-                        ...profile,
-                        membership_tier: e.target.value as 'none' | 'basic' | 'premium',
-                      })
-                    }
-                    style={{ width: '100%' }}
-                  >
-                    {Object.entries(MEMBERSHIP_LABELS).map(([k, l]) => (
-                      <option key={k} value={k}>{l}</option>
-                    ))}
-                  </select>
-                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', justifyContent: 'center' }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', cursor: 'pointer' }}>
                     <input
@@ -827,10 +807,10 @@ export default function ExpertLeads() {
                 </div>
               </div>
 
-              {/* Ek hizmet bölgeleri (kapsam üyelik paketine bağlı) */}
+              {/* Ek hizmet bölgeleri (her uzman için en çok EXPERT_REGION_LIMIT) */}
               <div>
                 {(() => {
-                  const limit = REGION_LIMITS[profile.membership_tier] ?? 1
+                  const limit = EXPERT_REGION_LIMIT
                   return (
                     <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
@@ -848,7 +828,7 @@ export default function ExpertLeads() {
                         )}
                       </div>
                       <p className="muted" style={{ fontSize: '0.72rem', marginBottom: '6px' }}>
-                        Ana konum hariç. Kapsam üyelik paketine bağlı (Standart 1 · Temel 3 · Üst 10).
+                        Ana konum hariç. Her uzman en çok {EXPERT_REGION_LIMIT} ek bölge ekleyebilir.
                       </p>
                       {profile.service_regions.length === 0 ? (
                         <p className="muted" style={{ fontSize: '0.8rem' }}>Ek bölge eklenmemiş.</p>
@@ -934,9 +914,9 @@ export default function ExpertLeads() {
                   title={selected.is_published ? 'Dizinden kaldır' : 'Doğruladıysanız dizinde yayınlayın'}
                 >
                   {selected.is_published ? (
-                    <>Yayından Kaldır</>
+                    <>Yayından kaldır</>
                   ) : (
-                    <><BadgeCheck size={14} /> Doğrula & Yayınla</>
+                    <><BadgeCheck size={14} /> Doğrula ve yayınla</>
                   )}
                 </button>
               </div>
