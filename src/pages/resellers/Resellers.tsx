@@ -430,8 +430,8 @@ export default function Resellers() {
                     {selectedApp.status === 'suspended' ? 'Yeniden Aktifleştir' : 'Onayla'}
                   </button>
                 )}
-                {/* Firma → ürün satan satıcı; Bayi → hizmet ortağı. İkisi de panel +
-                    havuz için satıcı hesabı olur; fark partner_type'tadır (backend). */}
+                {/* Firma → ürün satan satıcı; Bayi → hizmet ortağı. İkisi de panel
+                    için satıcı hesabı olur; fark partner_type'tadır (backend). */}
                 {selectedApp.status !== 'rejected' && (
                   <button
                     className="btn btn--primary"
