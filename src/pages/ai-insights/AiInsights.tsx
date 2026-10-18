@@ -25,12 +25,10 @@ export default function AiInsights() {
     setLoading(true)
     setAnswer('')
     try {
-      const r = await api.post<{ answer?: string; disabled?: boolean; error?: string }>(
-        '/admin/ai-insights',
-        { question: text }
-      )
-      if (r.answer) setAnswer(r.answer)
-      else notify(r.disabled ? 'AI analitiği şu an kapalı.' : r.error || 'Yanıt alınamadı.', 'error')
+      // AI kapalıysa (503) ya da yanıt üretemezse ApiError Türkçe mesajla gelir.
+      const r = await api.post<{ answer: string }>('/admin/v1/marketplace/insights', { question: text.slice(0, 400) })
+      if (r?.answer) setAnswer(r.answer)
+      else notify('Yanıt alınamadı.', 'error')
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Yanıt alınamadı.', 'error')
     } finally {
@@ -55,6 +53,7 @@ export default function AiInsights() {
                 }
               }}
               placeholder="Örn. En çok iade alan satıcı kim?"
+              maxLength={400}
               style={{ flex: 1 }}
             />
             <button className="btn btn--primary" onClick={() => ask()} disabled={loading || question.trim().length < 3}>
@@ -90,7 +89,8 @@ export default function AiInsights() {
         )}
 
         <p className="muted" style={{ fontSize: '0.76rem', marginTop: 12 }}>
-          Yanıtlar yalnızca mevcut pazaryeri verisinden üretilir; önemli kararlardan önce sayıları ilgili sayfadan doğrulayın.
+          Yanıtlar yalnızca mevcut pazaryeri verisinden (son 30 gün özeti, satıcı karneleri) üretilir; ziyaret hunisi,
+          arama kayıtları ve müşteri segmentleri bu veride yoktur. Önemli kararlardan önce sayıları ilgili sayfadan doğrulayın.
         </p>
       </div>
     </>

@@ -1,4 +1,4 @@
-// Minimal shapes of the Medusa Admin API responses we consume. Only the fields
+// Minimal shapes of the gobit admin API responses we consume. Only the fields
 // the panel actually uses are typed; everything else is left loose on purpose.
 
 export interface Paginated<T> {
@@ -47,7 +47,7 @@ export interface Order {
   payment_status?: string
   fulfillment_status?: string
   currency_code?: string
-  /** Iade/değişiklik SONRASI kalan tutar (Medusa current_order_total). İade varsa kalemlerden düşük olabilir. */
+  /** Iade/değişiklik SONRASI kalan tutar (sipariş güncel toplamı). İade varsa kalemlerden düşük olabilir. */
   total?: number
   /** Sipariş değişiklik/iade ÖNCESİ tutar — kalemlerin orijinal fiyatlarıyla tutarlı. */
   original_total?: number
@@ -122,3 +122,97 @@ export interface Customer {
   orders?: Order[]
 }
 
+
+// ─── gobit core shapes (amounts in kuruş) ────────────────────────────
+
+/** One line of a gobit order (GET /admin/v1/orders/{id} → items). */
+export interface OrderLine {
+  id: string
+  variant_id?: string | null
+  /** The variant's title; product_title carries the product's. */
+  title: string
+  product_title?: string | null
+  quantity: number
+  unit_price: number
+  total?: number
+}
+
+/** A gobit order as the list and the detail return it. */
+export interface OrderView {
+  id: string
+  display_id: number
+  status: string
+  email?: string
+  currency_code: string
+  subtotal?: number
+  discount_total?: number
+  tax_total?: number
+  shipping_total?: number
+  total: number
+  placed_at?: string
+  created_at: string
+  customer_id?: string | null
+  /** Detail only. */
+  summary?: { paid_total: number; refunded_total: number; credited_total: number; outstanding: number }
+  items?: OrderLine[]
+  shipping_address?: OrderAddress | null
+  shipping_methods?: { id: string; name: string; amount: number }[]
+}
+
+/** A gobit customer (GET /admin/v1/customers). */
+export interface CustomerView {
+  id: string
+  email: string
+  first_name: string
+  last_name: string
+  phone: string
+  has_account: boolean
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * A search list of the backbone (ScanPage): `truncated` = the search stopped at
+ * its limit before the oldest records, so older ones were not searched.
+ */
+export interface ScanPage<T> {
+  items: T[]
+  total: number
+  truncated: boolean
+}
+
+/** A store an order was split to. */
+export interface SellerRef {
+  id: string
+  name: string
+  handle: string
+}
+
+/** An order row of GET /admin/v1/marketplace/orders. */
+export interface OperatorOrder {
+  id: string
+  display_id: number
+  status: string
+  email: string
+  customer_id: string | null
+  customer_name: string | null
+  shipping_name: string | null
+  currency_code: string
+  total: number
+  payment_status: string
+  fulfillment_status: string
+  sellers: SellerRef[]
+  placed_at?: string
+  created_at: string
+}
+
+/** A customer row of GET /admin/v1/marketplace/customers. */
+export interface OperatorCustomer {
+  id: string
+  email: string
+  first_name: string
+  last_name: string
+  phone: string
+  has_account: boolean
+  created_at: string
+}

@@ -7,13 +7,18 @@ import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState, EmptyState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
-import { api } from '../../lib/api'
+import { useIdempotencyKey } from '../../lib/useIdempotencyKey'
+import {
+  fetchAll,
+  fetchStockLocations,
+  itemLevels,
+  mapLimited,
+  postStockAdjustment,
+  type GobitProduct,
+  type InventoryItem,
+  type InventoryLevel,
+} from '../products/catalog'
 import './WarehouseInventory.css'
-
-interface StockLocation {
-  id: string
-  name: string
-}
 
 interface LevelInfo {
   location_id: string
@@ -21,7 +26,7 @@ interface LevelInfo {
   reserved_quantity: number
 }
 
-// Düzleştirilmiş envanter satırı (varyant bazlı — envanter Medusa'da varyant/inventory-item başına tutulur)
+// Düzleştirilmiş envanter satırı: gobit'te stok, varyanta bağlı envanter kalemi başına tutulur.
 interface InvRow {
   key: string
   productId: string
@@ -34,13 +39,48 @@ interface InvRow {
   total: number // available = stocked - reserved (tüm lokasyonlar)
 }
 
-const PRODUCT_FIELDS =
-  'id,title,metadata,' +
-  'variants.id,variants.title,variants.sku,variants.manage_inventory,' +
-  'variants.inventory_items.inventory_item_id,' +
-  'variants.inventory_items.inventory.location_levels.location_id,' +
-  'variants.inventory_items.inventory.location_levels.stocked_quantity,' +
-  'variants.inventory_items.inventory.location_levels.reserved_quantity'
+// Envanter kalemlerini ürün/varyantla SKU üzerinden eşler ve her kalemin
+// lokasyon seviyelerini okur. gobit'te toplu seviye ucu yok: kalem başına bir
+// istek, sınırlı eşzamanlılıkla.
+async function loadInventory(): Promise<InvRow[]> {
+  const [products, items] = await Promise.all([
+    fetchAll<GobitProduct>('/admin/v1/products', { expand: true }),
+    fetchAll<InventoryItem>('/admin/v1/inventory-items'),
+  ])
+  const bySku = new Map<string, { p: GobitProduct; v: NonNullable<GobitProduct['variants']>[number] }>()
+  for (const p of products) {
+    for (const v of p.variants ?? []) if (v.sku) bySku.set(v.sku, { p, v })
+  }
+  const tracked = items.filter((it) => {
+    const hit = it.sku ? bySku.get(it.sku) : undefined
+    return hit?.v.manage_inventory !== false
+  })
+  const levelLists = await mapLimited(tracked, 8, (it) => itemLevels(it.id).catch(() => [] as InventoryLevel[]))
+  return tracked.map((it, i) => {
+    const hit = it.sku ? bySku.get(it.sku) : undefined
+    const levels: Record<string, LevelInfo> = {}
+    let total = 0
+    for (const lvl of levelLists[i] ?? []) {
+      levels[lvl.location_id] = {
+        location_id: lvl.location_id,
+        stocked_quantity: lvl.stocked_quantity ?? 0,
+        reserved_quantity: lvl.reserved_quantity ?? 0,
+      }
+      total += (lvl.stocked_quantity ?? 0) - (lvl.reserved_quantity ?? 0)
+    }
+    return {
+      key: it.id,
+      productId: hit?.p.id ?? '',
+      productTitle: hit?.p.title ?? it.title ?? '—',
+      variantTitle: hit?.v.title ?? '',
+      sku: it.sku || '—',
+      inventoryItemId: it.id,
+      threshold: Number(hit?.p.metadata?.critical_threshold) || 10,
+      levels,
+      total,
+    }
+  })
+}
 
 export default function WarehouseInventory() {
   const { notify } = useToast()
@@ -52,50 +92,16 @@ export default function WarehouseInventory() {
   const [actionRow, setActionRow] = useState<InvRow | null>(null)
 
   const { data: locResp } = useQuery({
-    queryKey: ['stock-locations'],
-    queryFn: () => api.get<{ stock_locations: StockLocation[] }>('/admin/stock-locations', { fields: 'id,name', limit: 50 }),
+    queryKey: ['catalog-stock-locations'],
+    queryFn: fetchStockLocations,
   })
-  const locations = useMemo(() => locResp?.stock_locations ?? [], [locResp])
+  const locations = useMemo(() => locResp ?? [], [locResp])
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['inventory-products'],
-    queryFn: () => api.get<{ products: any[] }>('/admin/products', { fields: PRODUCT_FIELDS, limit: 200 }),
+    queryKey: ['inventory-matrix'],
+    queryFn: loadInventory,
   })
-
-  const rows = useMemo<InvRow[]>(() => {
-    const out: InvRow[] = []
-    for (const p of data?.products ?? []) {
-      const threshold = Number(p.metadata?.critical_threshold) || 10
-      for (const v of p.variants ?? []) {
-        if (!v.manage_inventory) continue
-        const ii = (v.inventory_items ?? [])[0]
-        const invItemId = ii?.inventory_item_id ?? null
-        const levels: Record<string, LevelInfo> = {}
-        let total = 0
-        for (const lvl of ii?.inventory?.location_levels ?? []) {
-          const info: LevelInfo = {
-            location_id: lvl.location_id,
-            stocked_quantity: lvl.stocked_quantity ?? 0,
-            reserved_quantity: lvl.reserved_quantity ?? 0,
-          }
-          levels[lvl.location_id] = info
-          total += info.stocked_quantity - info.reserved_quantity
-        }
-        out.push({
-          key: v.id,
-          productId: p.id,
-          productTitle: p.title,
-          variantTitle: v.title || '',
-          sku: v.sku || '—',
-          inventoryItemId: invItemId,
-          threshold,
-          levels,
-          total,
-        })
-      }
-    }
-    return out
-  }, [data])
+  const rows = useMemo(() => data ?? [], [data])
 
   const filtered = useMemo(() => {
     const q = debounced.toLowerCase().trim()
@@ -105,20 +111,25 @@ export default function WarehouseInventory() {
     )
   }, [rows, debounced])
 
-  // Manuel düzeltme artık /admin/stock-adjust üzerinden: stok hareketi ("manual") kaydeder
-  // ve düşük stok eşiğini kontrol eder. Uç, seviye yoksa oluşturur.
+  // Manuel düzeltme pazaryerinin stock-adjustments ucundan yapılır (işlemi
+  // yapanın adı deftere geçer): seviye varsa fark kadar ayarlanır (defterde
+  // "düzeltme"), yoksa adet sayım olarak mutlak yazılır. Not için Sayım /
+  // Düzeltme penceresi kullanılır.
+  const saveKey = useIdempotencyKey()
   const saveLevel = useMutation({
-    mutationFn: (args: { invItemId: string; locationId: string; stocked: number }) =>
-      api.post('/admin/stock-adjust', {
-        inventory_item_id: args.invItemId,
-        location_id: args.locationId,
-        stocked_quantity: args.stocked,
-        reason: 'Manuel düzeltme (panel)',
-      }),
+    mutationFn: (args: { invItemId: string; locationId: string; stocked: number; current?: number }) => {
+      const body =
+        args.current === undefined
+          ? { inventory_item_id: args.invItemId, location_id: args.locationId, counted_quantity: args.stocked }
+          : { inventory_item_id: args.invItemId, location_id: args.locationId, delta: args.stocked - args.current }
+      return postStockAdjustment(body, saveKey.optionsFor(body))
+    },
+    onSettled: (_d, e) => saveKey.settle(e),
     onSuccess: () => {
       notify('Stok güncellendi (hareket kaydedildi).')
-      qc.invalidateQueries({ queryKey: ['inventory-products'] })
-      qc.invalidateQueries({ queryKey: ['products-dashboard'] })
+      qc.invalidateQueries({ queryKey: ['inventory-matrix'] })
+      qc.invalidateQueries({ queryKey: ['products'] })
+      qc.invalidateQueries({ queryKey: ['stock-movements'] })
     },
     onError: (e: Error) => notify(e.message, 'error'),
   })
@@ -137,7 +148,7 @@ export default function WarehouseInventory() {
       return
     }
     saveLevel.mutate(
-      { invItemId: row.inventoryItemId, locationId: locId, stocked },
+      { invItemId: row.inventoryItemId, locationId: locId, stocked, current: row.levels[locId]?.stocked_quantity },
       { onSettled: () => setEdits((p) => { const n = { ...p }; delete n[k]; return n }) }
     )
   }
@@ -270,7 +281,7 @@ export default function WarehouseInventory() {
                             {r.inventoryItemId && (
                               <button
                                 className="btn btn--secondary btn--sm"
-                                title="Sayım / Transfer"
+                                title="Sayım / Düzeltme / Transfer"
                                 onClick={() => setActionRow(r)}
                               >
                                 <MoreHorizontal size={14} />

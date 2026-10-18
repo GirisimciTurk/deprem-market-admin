@@ -1,7 +1,10 @@
 import { useState, useMemo, lazy, Suspense } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { api } from '../../lib/api'
+import { Link } from 'react-router-dom'
+import { api, type Counted } from '../../lib/api'
 import { formatMoney } from '../../lib/format'
+import { orderStatus } from '../../lib/statusLabels'
+import Badge from '../../components/ui/Badge'
 import {
   ShoppingCart,
   Users,
@@ -20,9 +23,9 @@ import {
   type ChartPoint,
   RANGE_LABELS,
   REVENUE_TITLE,
-  FULFILLMENT_LABELS,
   isPlaced,
   orderRevenue,
+  placedAt,
   getWindow,
   getBuckets,
   pct,
@@ -34,6 +37,39 @@ const RevenueChart = lazy(() => import('./dashboard-charts').then((m) => ({ defa
 const StatusDonut = lazy(() => import('./dashboard-charts').then((m) => ({ default: m.StatusDonut })))
 import './Dashboard.css'
 
+/** Pazaryeri panosu (GET /admin/v1/marketplace/dashboard); tutarlar kuruş. */
+interface Pano {
+  orders_last_30_days: number
+  revenue_last_30_days: number
+  pending_shipments: number
+  in_transit: number
+  pending_returns: number
+  open_applications: number
+  unanswered_questions: number
+  open_service_requests: number
+  owed_to_sellers: number
+  seller_debts: number
+  low_stock_variants: number
+}
+
+// gobit listeleri sayfa başına en çok 100 kayıt verir; grafikler için en yeni
+// kayıtlar sayfa sayfa okunur (en çok MAX_ROWS). Daha eski kayıtlar "Tüm
+// Zamanlar" grafiğine girmez.
+const PAGE = 100
+const MAX_ROWS = 500
+
+async function newest<T>(path: string): Promise<Counted<T>> {
+  const items: T[] = []
+  let count = 0
+  for (let offset = 0; offset < MAX_ROWS; offset += PAGE) {
+    const page = await api.list<T>(path, { limit: PAGE, offset })
+    items.push(...page.items)
+    count = page.count
+    if (page.items.length < PAGE || items.length >= count) break
+  }
+  return { items, count }
+}
+
 export default function Dashboard() {
   const [range, setRange] = useState<TimeRange>('7days')
 
@@ -44,69 +80,28 @@ export default function Dashboard() {
     isLoading: ordersLoading,
   } = useQuery({
     queryKey: ['dashboard-orders'],
-    queryFn: () =>
-      api.get<{ orders: OrderRow[]; count: number }>('/admin/orders', {
-        fields:
-          'id,display_id,email,total,currency_code,created_at,payment_status,fulfillment_status,status,shipping_address.first_name,shipping_address.last_name',
-        limit: 1000,
-        order: '-created_at',
-      }),
+    queryFn: () => newest<OrderRow>('/admin/v1/orders'),
   })
-  const orders = useMemo(() => ordersResp?.orders ?? [], [ordersResp])
+  const orders = useMemo(() => ordersResp?.items ?? [], [ordersResp])
 
   const { data: customersResp } = useQuery({
     queryKey: ['dashboard-customers'],
-    queryFn: () =>
-      api.get<{ customers: { id: string; created_at: string }[]; count: number }>(
-        '/admin/customers',
-        { fields: 'id,created_at', limit: 1000 }
-      ),
+    queryFn: () => newest<{ id: string; created_at: string }>('/admin/v1/customers'),
   })
-  const customers = useMemo(() => customersResp?.customers ?? [], [customersResp])
+  const customers = useMemo(() => customersResp?.items ?? [], [customersResp])
   const customerCount = customersResp?.count ?? customers.length
 
   const { data: reviewsResp } = useQuery({
     queryKey: ['dashboard-reviews-pending'],
-    queryFn: () => api.get<{ count: number }>('/admin/reviews', { status: 'pending', limit: 1 }),
+    queryFn: () => api.list('/admin/v1/reviews', { status: 'submitted', limit: 1 }),
   })
   const pendingReviews = reviewsResp?.count ?? 0
 
-  const { data: productsResponse, refetch: refetchProducts } = useQuery({
-    queryKey: ['products-dashboard'],
-    queryFn: () =>
-      api.get<{ products: any[] }>('/admin/products', {
-        fields:
-          'id,title,metadata,variants.id,variants.manage_inventory,variants.inventory_items.inventory.location_levels.stocked_quantity,variants.inventory_items.inventory.location_levels.reserved_quantity',
-        limit: 200,
-      }),
+  const { data: pano, refetch: refetchPano } = useQuery({
+    queryKey: ['dashboard-pano'],
+    queryFn: () => api.get<Pano>('/admin/v1/marketplace/dashboard'),
   })
-  const realProducts = useMemo(() => productsResponse?.products ?? [], [productsResponse])
-
-  // Stok = tüm lokasyon seviyelerinde (stocked - reserved) toplamı.
-  const getProductStock = (product: any): number | null => {
-    const tracked = (product.variants ?? []).filter((v: any) => v.manage_inventory)
-    if (tracked.length === 0) return null
-    let total = 0
-    for (const v of tracked) {
-      for (const ii of v.inventory_items ?? []) {
-        for (const lvl of ii.inventory?.location_levels ?? []) {
-          total += (lvl.stocked_quantity ?? 0) - (lvl.reserved_quantity ?? 0)
-        }
-      }
-    }
-    return total
-  }
-
-  const lowStockProducts = useMemo(() => {
-    const list: { id: string; name: string; stock: number; threshold: number }[] = []
-    realProducts.forEach((p) => {
-      const stock = getProductStock(p)
-      if (stock === null) return
-      const threshold = Number(p.metadata?.critical_threshold) || 10
-      if (stock <= threshold) list.push({ id: p.id, name: p.title, stock, threshold })
-    })
-    return list.sort((a, b) => a.stock - b.stock)
-  }, [realProducts])
+  const lowStock = pano?.low_stock_variants ?? 0
 
   // ─── Tüm metrikler gerçek siparişlerden hesaplanır ────────────────
   const m = useMemo(() => {
@@ -114,13 +109,13 @@ export default function Dashboard() {
     const { start, end, prevStart, prevEnd } = getWindow(range, now)
 
     const inRange = orders.filter((o) => {
-      const d = new Date(o.created_at)
+      const d = placedAt(o)
       return d >= start && d <= end && isPlaced(o)
     })
     const inPrev =
       prevStart && prevEnd
         ? orders.filter((o) => {
-            const d = new Date(o.created_at)
+            const d = placedAt(o)
             return d >= prevStart && d < prevEnd && isPlaced(o)
           })
         : []
@@ -137,18 +132,13 @@ export default function Dashboard() {
       return d >= start && d <= end
     }).length
 
-    // Kargodaki siparişler (anlık)
-    const inTransit = orders.filter(
-      (o) => o.fulfillment_status === 'shipped' || o.fulfillment_status === 'partially_shipped'
-    ).length
-
     // Grafik
-    const firstOrder = orders.length ? new Date(orders[orders.length - 1].created_at) : null
+    const firstOrder = orders.length ? placedAt(orders[orders.length - 1]) : null
     const buckets = getBuckets(range, now, firstOrder)
     const chart: ChartPoint[] = buckets.map((b, i) => {
       const next = buckets[i + 1]?.start ?? new Date(end.getTime() + 1)
       const inBucket = inRange.filter((o) => {
-        const d = new Date(o.created_at)
+        const d = placedAt(o)
         return d >= b.start && d < next
       })
       return {
@@ -158,14 +148,15 @@ export default function Dashboard() {
       }
     })
 
-    // Sipariş durum dağılımı (donut) — pencere içi
+    // Sipariş durum dağılımı (donut) — pencere içi, iptaller dahil
     const statusCounts: Record<string, number> = {}
-    inRange.forEach((o) => {
-      const key = o.fulfillment_status || 'not_fulfilled'
-      statusCounts[key] = (statusCounts[key] || 0) + 1
+    orders.forEach((o) => {
+      const d = placedAt(o)
+      if (d < start || d > end) return
+      statusCounts[o.status] = (statusCounts[o.status] || 0) + 1
     })
     const statusShare = Object.entries(statusCounts)
-      .map(([k, v]) => ({ name: FULFILLMENT_LABELS[k] || k, value: v }))
+      .map(([k, v]) => ({ name: orderStatus(k).label, value: v }))
       .sort((a, b) => b.value - a.value)
 
     return {
@@ -173,7 +164,6 @@ export default function Dashboard() {
       count,
       avg,
       newCustomers,
-      inTransit,
       chart,
       statusShare,
       revChange: pct(revenue, prevRevenue),
@@ -192,7 +182,7 @@ export default function Dashboard() {
         id: `o-${o.id}`,
         text: `Yeni sipariş #${o.display_id} (${formatMoney(o.total, o.currency_code)})`,
         status: 'success',
-        time: relTime(o.created_at),
+        time: relTime(o.placed_at ?? o.created_at),
       })
     })
     if (pendingReviews > 0) {
@@ -203,21 +193,32 @@ export default function Dashboard() {
         time: 'şimdi',
       })
     }
-    lowStockProducts.slice(0, 2).forEach((p) => {
+    if (lowStock > 0) {
       items.push({
-        id: `s-${p.id}`,
-        text: `Kritik stok: ${p.name} (kalan: ${p.stock})`,
+        id: 'stock',
+        text: `${lowStock} varyant kritik stok eşiğinin altında`,
         status: 'danger',
         time: 'şimdi',
       })
-    })
+    }
     return items
-  }, [orders, pendingReviews, lowStockProducts])
+  }, [orders, pendingReviews, lowStock])
 
   const handleRefresh = () => {
     refetchOrders()
-    refetchProducts()
+    refetchPano()
   }
+
+  // Pazaryeri panosundan bekleyen işler (anlık).
+  const queue = pano
+    ? [
+        { label: 'Kargolanmayı bekleyen satıcı siparişi', value: pano.pending_shipments, to: '/orders' },
+        { label: 'Açık iade', value: pano.pending_returns, to: '/returns' },
+        { label: 'Yanıtsız ürün sorusu', value: pano.unanswered_questions, to: '/product-questions' },
+        { label: 'Bekleyen satıcı başvurusu', value: pano.open_applications, to: '/sellers' },
+        { label: 'Açık hizmet talebi', value: pano.open_service_requests, to: '/service-requests' },
+      ]
+    : []
 
   const stats = [
     {
@@ -298,14 +299,14 @@ export default function Dashboard() {
             <div className="sub-stat-card__icon text-warning"><AlertTriangle size={16} /></div>
             <div>
               <span className="sub-stat-card__label">Düşük Stok Uyarıları</span>
-              <span className="sub-stat-card__val">{lowStockProducts.length} Ürün</span>
+              <span className="sub-stat-card__val">{lowStock} Varyant</span>
             </div>
           </div>
           <div className="sub-stat-card">
             <div className="sub-stat-card__icon text-info"><Truck size={16} /></div>
             <div>
               <span className="sub-stat-card__label">Kargodaki Siparişler</span>
-              <span className="sub-stat-card__val">{m.inTransit}</span>
+              <span className="sub-stat-card__val">{pano?.in_transit ?? '—'}</span>
             </div>
           </div>
           <div className="sub-stat-card">
@@ -355,10 +356,10 @@ export default function Dashboard() {
                     m.recent.map((o) => (
                       <tr key={o.id}>
                         <td><strong>#{o.display_id}</strong></td>
-                        <td>{[o.shipping_address?.first_name, o.shipping_address?.last_name].filter(Boolean).join(' ') || o.email || '-'}</td>
+                        <td>{o.email || '-'}</td>
                         <td><strong>{formatMoney(o.total, o.currency_code)}</strong></td>
-                        <td><span className="badge badge--info">{FULFILLMENT_LABELS[o.fulfillment_status || 'not_fulfilled'] || o.fulfillment_status}</span></td>
-                        <td><span className="dashboard__time"><Clock size={12} /> {relTime(o.created_at)}</span></td>
+                        <td><Badge status={orderStatus(o.status)} /></td>
+                        <td><span className="dashboard__time"><Clock size={12} /> {relTime(o.placed_at ?? o.created_at)}</span></td>
                       </tr>
                     ))
                   )}
@@ -367,36 +368,43 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Low Stock (real) */}
+          {/* Bekleyen işler (pazaryeri panosu) */}
           <div className="card dashboard__watchlist-card">
             <div className="dashboard__section-header">
               <div>
-                <h3>Kritik Stok Uyarıları</h3>
-                <p className="card-subtitle">Stok miktarı tükenmek üzere olanlar</p>
+                <h3>Bekleyen İşler</h3>
+                <p className="card-subtitle">Pazaryerinde müdahale bekleyenler</p>
               </div>
-              {lowStockProducts.length > 0 && <span className="badge badge--danger-light text-danger">Müdahale Gerekli</span>}
+              {lowStock > 0 && <span className="badge badge--danger-light text-danger">{lowStock} kritik stok</span>}
             </div>
             <div className="dashboard__watchlist">
-              {lowStockProducts.length === 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 8, padding: '40px 20px', textAlign: 'center' }}>
-                  <span style={{ fontSize: '1.5rem' }}>✅</span>
-                  <p style={{ fontWeight: 600, fontSize: '0.85rem' }}>Harika! Kritik stok seviyesinde ürün bulunmuyor.</p>
-                </div>
+              {!pano ? (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: '0.85rem' }}>Yükleniyor…</div>
               ) : (
-                lowStockProducts.slice(0, 5).map((p) => {
-                  const percent = p.threshold > 0 ? Math.min(Math.round((p.stock / p.threshold) * 100), 100) : 0
-                  return (
-                    <div key={p.id} className="watchlist-item">
+                <>
+                  {queue.map((q) => (
+                    <Link key={q.label} to={q.to} className="watchlist-item" style={{ textDecoration: 'none', color: 'inherit' }}>
                       <div className="watchlist-item__header">
-                        <span className="watchlist-item__name">{p.name}</span>
-                        <span className="watchlist-item__count text-danger">Kalan: {p.stock} (Eşik: {p.threshold})</span>
+                        <span className="watchlist-item__name">{q.label}</span>
+                        <span className={`watchlist-item__count ${q.value > 0 ? 'text-warning' : 'muted'}`}>{q.value}</span>
                       </div>
-                      <div className="watchlist-item__progress-bg">
-                        <div className="watchlist-item__progress-bar bg-danger" style={{ width: `${percent}%` }}></div>
+                    </Link>
+                  ))}
+                  <div className="watchlist-item">
+                    <div className="watchlist-item__header">
+                      <span className="watchlist-item__name">Satıcılara ödenecek</span>
+                      <span className="watchlist-item__count">{formatMoney(pano.owed_to_sellers, 'TRY')}</span>
+                    </div>
+                  </div>
+                  {pano.seller_debts > 0 && (
+                    <div className="watchlist-item">
+                      <div className="watchlist-item__header">
+                        <span className="watchlist-item__name">Satıcı borçları</span>
+                        <span className="watchlist-item__count text-danger">{formatMoney(pano.seller_debts, 'TRY')}</span>
                       </div>
                     </div>
-                  )
-                })
+                  )}
+                </>
               )}
             </div>
           </div>

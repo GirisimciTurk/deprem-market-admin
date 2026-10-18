@@ -1,100 +1,141 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
-import { Receipt, Search, Eye, Send, Info, Download, ArrowRight, Printer, CheckCircle } from 'lucide-react'
+import { Receipt, Search, Eye, Send, Info, ArrowRight, Printer, CheckCircle } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Modal from '../../components/ui/Modal'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
 import { LoadingState, Spinner } from '../../components/ui/Spinner'
-import { ErrorState } from '../../components/ui/StateBox'
+import { ErrorState, EmptyState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
-import { api } from '../../lib/api'
-import { formatMoney } from '../../lib/format'
-import { printInvoice } from '../../lib/invoice-print'
+import { api, ApiError, type Page } from '../../lib/api'
+import { formatMoney, formatDate } from '../../lib/format'
+import { printInvoice, type PrintableInvoice } from '../../lib/invoice-print'
 import type { StatusMeta } from '../../lib/statusLabels'
 
 const LIMIT = 20
 
 type InvoiceType = 'sale' | 'commission'
-type InvoiceStatus = 'draft' | 'sent' | 'error'
+/** Satış satırı: pending → issued (satıcı numarasını girer). Komisyon belgesi: issued → sent | error. */
+type InvoiceStatus = 'pending' | 'issued' | 'sent' | 'error'
 
-interface InvoiceLine {
-  name: string
-  quantity: number
-  unit_price_gross: number
-  line_gross: number
-  line_net: number
-  line_kdv: number
-  kdv_rate: number
-}
-
-interface Invoice {
+/** GET /admin/v1/marketplace/invoices öğesi. Satış satırında id = alt-sipariş id'si, komisyonda gobit belge id'si. */
+interface InvoiceRow {
   id: string
   type: InvoiceType
+  kind: 'sale' | 'commission' | 'commission_refund'
   status: InvoiceStatus
-  draft_number: string
-  invoice_number: string | null
-  issue_date: string
+  number: string
+  issued_on: string | null
+  total: number
+  currency_code: string
+  seller_id: string
+  seller_name: string
   issuer_name: string
-  issuer_tax_number: string | null
   recipient_name: string
-  recipient_tax_number: string | null
-  recipient_email: string | null
-  recipient_address: Record<string, unknown> | null
+  seller_order_id: string
   order_id: string
   display_id: number | null
-  seller_order_id: string | null
-  seller_id: string | null
-  currency_code: string
-  net_total: number
-  tax_total: number
-  grand_total: number
-  tax_rate: number
-  lines: InvoiceLine[] | null
-  ubl_payload: Record<string, unknown> | null
-  provider: string | null
-  external_id: string | null
+  provider: string
+  external_id: string
   sent_at: string | null
-  error_message: string | null
+  error_message: string
+  created_at: string
 }
 
-interface InvoicesResponse {
-  invoices: Invoice[]
-  count: number
-  offset: number
-  limit: number
+/** gobit çekirdeği GET /admin/v1/invoices/{id} — platformun komisyon belgesi. */
+interface GobitParty {
+  name: string
+  tax_number: string
+  tax_office: string
+  email: string
+  address: string
+}
+interface GobitInvoiceLine {
+  id: string
+  description: string
+  quantity: number
+  unit_price: number
+  subtotal: number
+  tax_rate_bps: number
+  tax_total: number
+  total: number
+}
+interface GobitInvoice {
+  id: string
+  number: string
+  kind: string
+  status: string
+  currency_code: string
+  seller: GobitParty
+  buyer: GobitParty
+  subtotal: number
+  discount_total: number
+  tax_total: number
+  total: number
+  prices_include_tax: boolean
+  issued_at: string
+  lines: GobitInvoiceLine[]
 }
 
-function typeBadge(type: InvoiceType): StatusMeta {
-  if (type === 'commission') return { label: 'Komisyon Faturası', variant: 'neutral' }
+function typeBadge(row: InvoiceRow): StatusMeta {
+  if (row.kind === 'commission_refund') return { label: 'Komisyon İadesi', variant: 'neutral' }
+  if (row.type === 'commission') return { label: 'Komisyon Faturası', variant: 'neutral' }
   return { label: 'Satış Faturası', variant: 'info' }
 }
 
-function statusBadge(status: InvoiceStatus): StatusMeta {
-  if (status === 'sent') return { label: 'Gönderildi', variant: 'success' }
-  if (status === 'error') return { label: 'Hata', variant: 'danger' }
-  return { label: 'Taslak', variant: 'warning' }
+function statusBadge(row: InvoiceRow): StatusMeta {
+  if (row.status === 'sent') return { label: 'Gönderildi', variant: 'success' }
+  if (row.status === 'error') return { label: 'Hata', variant: 'danger' }
+  if (row.status === 'pending') return { label: 'Satıcı Kesmedi', variant: 'warning' }
+  return row.type === 'sale'
+    ? { label: 'Kesildi', variant: 'success' }
+    : { label: 'Düzenlendi', variant: 'info' }
 }
 
-function formatAddress(address: Record<string, unknown> | null): string {
-  if (!address) return ''
-  const order = ['address', 'address_1', 'address_2', 'district', 'neighborhood', 'city', 'province', 'postal_code', 'country', 'country_code']
-  const seen = new Set<string>()
-  const parts: string[] = []
-  for (const key of order) {
-    const v = address[key]
-    if (typeof v === 'string' && v.trim()) {
-      parts.push(v.trim())
-      seen.add(key)
+const canSend = (row: InvoiceRow) => row.type === 'commission' && (row.status === 'issued' || row.status === 'error')
+
+function toPrintable(row: InvoiceRow, doc: GobitInvoice): PrintableInvoice {
+  const lines = doc.lines.map((l) => ({
+    name: l.description,
+    quantity: l.quantity,
+    unit_price_gross: doc.prices_include_tax ? l.unit_price : Math.round(l.total / Math.max(1, l.quantity)),
+    line_net: l.total - l.tax_total,
+    line_kdv: l.tax_total,
+    kdv_rate: l.tax_rate_bps / 100,
+    line_gross: l.total,
+  }))
+  return {
+    type: 'commission',
+    draft_number: doc.number,
+    invoice_number: doc.number,
+    issue_date: doc.issued_at,
+    issuer_name: doc.seller.name,
+    issuer_tax_number: doc.seller.tax_number || null,
+    recipient_name: doc.buyer.name,
+    recipient_tax_number: doc.buyer.tax_number || null,
+    recipient_email: doc.buyer.email || null,
+    recipient_address: doc.buyer.address ? { address: doc.buyer.address } : null,
+    display_id: row.display_id,
+    currency_code: doc.currency_code,
+    net_total: doc.total - doc.tax_total,
+    tax_total: doc.tax_total,
+    grand_total: doc.total,
+    tax_rate: (doc.lines[0]?.tax_rate_bps ?? 0) / 100,
+    lines,
+  }
+}
+
+/** Gönderimde 503: entegratör tanımlı değil ya da belgeyi almadı. */
+function sendErrorMessage(e: Error): string {
+  if (e instanceof ApiError && e.status === 503) {
+    if (e.code === 'depremtek_unconfigured') {
+      return 'E-fatura entegratörü bu sunucuda tanımlı değil; belge gönderilemedi ve "Hata" olarak işaretlendi. Faturayı başka yerde kestiyseniz detaydan "Manuel Fatura Kaydı" ile numarasını girin.'
     }
+    return `E-fatura entegratörü belgeyi almadı: ${e.message}`
   }
-  for (const [key, v] of Object.entries(address)) {
-    if (seen.has(key)) continue
-    if (typeof v === 'string' && v.trim()) parts.push(v.trim())
-    else if (typeof v === 'number') parts.push(String(v))
-  }
-  return parts.join(', ')
+  return e.message
 }
 
 export default function Invoices() {
@@ -102,13 +143,13 @@ export default function Invoices() {
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState<string>('')
   const [statusFilter, setStatusFilter] = useState<string>('')
-  const [detail, setDetail] = useState<Invoice | null>(null)
+  const [detail, setDetail] = useState<InvoiceRow | null>(null)
   const debounced = useDebounce(search)
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['invoices', offset, debounced, typeFilter, statusFilter],
     queryFn: () =>
-      api.get<InvoicesResponse>('/admin/invoices', {
+      api.get<Page<InvoiceRow>>('/admin/v1/marketplace/invoices', {
         limit: LIMIT,
         offset,
         q: debounced || undefined,
@@ -117,11 +158,11 @@ export default function Invoices() {
       }),
     placeholderData: keepPreviousData,
   })
-  const invoices = data?.invoices ?? []
+  const invoices = data?.items ?? []
 
   return (
     <>
-      <Header title="Faturalar" subtitle="Satış ve komisyon faturalarını görüntüleyin, e-fatura olarak gönderin" />
+      <Header title="Faturalar" subtitle="Satış ve komisyon faturalarını izleyin, komisyon faturalarını e-fatura olarak gönderin" />
 
       <div style={{ padding: '24px' }}>
         {/* Info banner */}
@@ -141,8 +182,9 @@ export default function Invoices() {
         >
           <Info size={16} style={{ flexShrink: 0, marginTop: '2px', color: 'var(--accent-warning)' }} />
           <span>
-            Faturalar şu an taslak modunda üretilir; bir e-fatura entegratörü (EINVOICE_PROVIDER) bağlanınca GİB'e
-            gönderim açılır.
+            <strong>Satış faturalarını</strong> satıcı kendi entegratöründen keser ve numarasını panelden girer.
+            <strong> Komisyon faturaları</strong> sipariş anında platform adına otomatik düzenlenir; e-fatura entegratörü
+            bağlıysa "Gönder" ile GİB'e iletilir, bağlı değilse başka yerde kestiğiniz numarayı "Manuel Fatura Kaydı" ile girin.
           </span>
         </div>
 
@@ -152,7 +194,7 @@ export default function Invoices() {
             <Search size={16} />
             <input
               type="text"
-              placeholder="Belge no, düzenleyen veya alıcı ara..."
+              placeholder="Belge no, satıcı adı veya sipariş no ara..."
               className="header__search-input"
               style={{ width: '100%' }}
               value={search}
@@ -183,7 +225,8 @@ export default function Invoices() {
             style={{ width: 'auto', minWidth: '150px' }}
           >
             <option value="">Tüm Durumlar</option>
-            <option value="draft">Taslak</option>
+            <option value="pending">Satıcı Kesmedi</option>
+            <option value="issued">Kesildi / Düzenlendi</option>
             <option value="sent">Gönderildi</option>
             <option value="error">Hata</option>
           </select>
@@ -201,7 +244,7 @@ export default function Invoices() {
             description={
               search || typeFilter || statusFilter
                 ? 'Filtreye uygun fatura yok.'
-                : 'Henüz fatura üretilmemiş.'
+                : 'Henüz fatura yok.'
             }
           />
         ) : (
@@ -221,34 +264,32 @@ export default function Invoices() {
                 </thead>
                 <tbody>
                   {invoices.map((inv) => (
-                    <tr key={inv.id}>
+                    <tr key={`${inv.type}-${inv.id}`}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{inv.draft_number}</div>
-                        {inv.invoice_number && (
-                          <div className="muted" style={{ fontSize: '0.76rem', marginTop: '2px' }}>
-                            {inv.invoice_number}
-                          </div>
+                        <div style={{ fontWeight: 600 }}>{inv.number || <span className="muted">Numara yok</span>}</div>
+                        {inv.display_id != null && (
+                          <div className="muted" style={{ fontSize: '0.76rem', marginTop: '2px' }}>Sipariş #{inv.display_id}</div>
                         )}
                       </td>
                       <td>
-                        <Badge status={typeBadge(inv.type)} />
+                        <Badge status={typeBadge(inv)} />
                       </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem' }}>
-                          <span>{inv.issuer_name}</span>
+                          <span>{inv.issuer_name || '—'}</span>
                           <ArrowRight size={13} className="muted" style={{ flexShrink: 0 }} />
-                          <span>{inv.recipient_name}</span>
+                          <span>{inv.recipient_name || <span className="muted">Müşteri</span>}</span>
                         </div>
                       </td>
                       <td className="nowrap">
-                        <div style={{ fontWeight: 600 }}>{formatMoney(inv.grand_total, inv.currency_code)}</div>
+                        <div style={{ fontWeight: 600 }}>{formatMoney(inv.total, inv.currency_code)}</div>
                         <div className="muted" style={{ fontSize: '0.72rem' }}>KDV dahil</div>
                       </td>
                       <td className="muted" style={{ fontSize: '0.82rem' }}>
-                        {new Date(inv.issue_date).toLocaleDateString('tr-TR')}
+                        {new Date(inv.issued_on ?? inv.created_at).toLocaleDateString('tr-TR')}
                       </td>
                       <td>
-                        <Badge status={statusBadge(inv.status)} />
+                        <Badge status={statusBadge(inv)} />
                       </td>
                       <td>
                         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
@@ -259,14 +300,7 @@ export default function Invoices() {
                           >
                             <Eye size={14} />
                           </button>
-                          <button
-                            className="btn btn--secondary btn--icon btn--sm"
-                            title="Yazdır / PDF"
-                            onClick={() => printInvoice(inv)}
-                          >
-                            <Printer size={14} />
-                          </button>
-                          {inv.status !== 'sent' && <SendButton invoice={inv} />}
+                          {canSend(inv) && <SendButton invoice={inv} />}
                         </div>
                       </td>
                     </tr>
@@ -274,7 +308,7 @@ export default function Invoices() {
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>
@@ -284,24 +318,27 @@ export default function Invoices() {
   )
 }
 
-function SendButton({ invoice }: { invoice: Invoice }) {
+function SendButton({ invoice }: { invoice: InvoiceRow }) {
   const { notify } = useToast()
   const qc = useQueryClient()
 
   const sendMutation = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; result: unknown }>(`/admin/invoices/${invoice.id}/send`, {}),
+    mutationFn: () => api.post<InvoiceRow>(`/admin/v1/marketplace/invoices/${invoice.id}/send`, {}),
     onSuccess: () => {
-      notify('Fatura gönderildi.')
+      notify('Fatura e-fatura entegratörüne gönderildi.')
       qc.invalidateQueries({ queryKey: ['invoices'] })
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      notify(sendErrorMessage(e), 'error')
+      qc.invalidateQueries({ queryKey: ['invoices'] })
+    },
   })
 
   return (
     <button
       className="btn btn--secondary btn--icon btn--sm"
       style={{ color: 'var(--accent-primary)' }}
-      title="Gönder"
+      title="E-fatura entegratörüne gönder"
       disabled={sendMutation.isPending}
       onClick={() => sendMutation.mutate()}
     >
@@ -310,70 +347,72 @@ function SendButton({ invoice }: { invoice: Invoice }) {
   )
 }
 
-function DetailModal({ invoice, onClose }: { invoice: Invoice; onClose: () => void }) {
+function DetailModal({ invoice, onClose }: { invoice: InvoiceRow; onClose: () => void }) {
   const { notify } = useToast()
   const qc = useQueryClient()
-  const [showUbl, setShowUbl] = useState(false)
-  const [manualNo, setManualNo] = useState(invoice.invoice_number ?? '')
-  const lines = invoice.lines ?? []
+  const [manualNo, setManualNo] = useState(invoice.number)
+  const [issuedOn, setIssuedOn] = useState(invoice.issued_on ?? '')
   const currency = invoice.currency_code
-  const address = formatAddress(invoice.recipient_address)
+  const isCommission = invoice.type === 'commission'
+
+  // Komisyon belgesinin kalemleri ve tarafları gobit çekirdeğinin belgesinden okunur.
+  const { data: doc, isLoading: docLoading, isError: docError, error: docErr } = useQuery({
+    queryKey: ['invoice-document', invoice.id],
+    queryFn: () => api.get<GobitInvoice>(`/admin/v1/invoices/${invoice.id}`),
+    enabled: isCommission,
+  })
 
   const sendMutation = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; result: unknown }>(`/admin/invoices/${invoice.id}/send`, {}),
+    mutationFn: () => api.post<InvoiceRow>(`/admin/v1/marketplace/invoices/${invoice.id}/send`, {}),
     onSuccess: () => {
-      notify('Fatura gönderildi.')
+      notify('Fatura e-fatura entegratörüne gönderildi.')
       qc.invalidateQueries({ queryKey: ['invoices'] })
       onClose()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      notify(sendErrorMessage(e), 'error')
+      qc.invalidateQueries({ queryKey: ['invoices'] })
+    },
   })
 
-  // Manuel kesim: başka yerde (muhasebeci / entegratör paneli / GİB) kesilen resmi
-  // fatura numarasını gir → durum "Düzenlendi" (sent) olur. Entegratör API'si gerekmez.
+  // Manuel kayıt: satış satırında satıcının numarasını kaydeder/düzeltir; komisyon belgesinde
+  // belgenin başka yerde (muhasebeci / GİB e-Arşiv) kesildiğini kaydeder → "Gönderildi".
   const markMutation = useMutation({
     mutationFn: () =>
-      api.post<{ invoice: Invoice }>(`/admin/invoices/${invoice.id}/mark-issued`, {
+      api.post<InvoiceRow>(`/admin/v1/marketplace/invoices/${invoice.id}/mark-issued`, {
         invoice_number: manualNo.trim(),
+        ...(issuedOn ? { issued_on: issuedOn } : {}),
       }),
     onSuccess: () => {
-      notify('Fatura "Düzenlendi" olarak işaretlendi.')
+      notify('Fatura numarası kaydedildi.')
       qc.invalidateQueries({ queryKey: ['invoices'] })
       onClose()
     },
     onError: (e: Error) => notify(e.message, 'error'),
   })
 
-  function downloadUbl() {
-    if (!invoice.ubl_payload) return
-    const blob = new Blob([JSON.stringify(invoice.ubl_payload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${invoice.draft_number}.json`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-  }
+  const lines = doc?.lines ?? []
+  const showManual = invoice.status !== 'sent'
 
   return (
     <Modal
-      title={`Fatura: ${invoice.draft_number}`}
+      title={`Fatura: ${invoice.number || (isCommission ? invoice.id : `Sipariş #${invoice.display_id ?? ''}`)}`}
       onClose={onClose}
       size="lg"
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
           <button className="btn btn--secondary" onClick={onClose}>Kapat</button>
-          <button className="btn btn--secondary" onClick={() => printInvoice(invoice)}>
-            <Printer size={16} /> Yazdır / PDF
-          </button>
-          {invoice.status !== 'sent' && (
+          {isCommission && doc && (
+            <button className="btn btn--secondary" onClick={() => printInvoice(toPrintable(invoice, doc))}>
+              <Printer size={16} /> Yazdır / PDF
+            </button>
+          )}
+          {canSend(invoice) && (
             <button
               className="btn btn--primary"
               onClick={() => sendMutation.mutate()}
               disabled={sendMutation.isPending}
-              title="Bağlı e-fatura entegratörüne gönderir (tanımlı değilse taslak kalır)"
+              title="Bağlı e-fatura entegratörüne gönderir"
             >
               <Send size={16} /> {sendMutation.isPending ? 'Gönderiliyor...' : 'Entegratöre Gönder'}
             </button>
@@ -383,15 +422,16 @@ function DetailModal({ invoice, onClose }: { invoice: Invoice; onClose: () => vo
     >
       {/* Meta row */}
       <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '20px' }}>
-        <Badge status={typeBadge(invoice.type)} />
-        <Badge status={statusBadge(invoice.status)} />
-        {invoice.invoice_number && (
-          <span className="muted" style={{ fontSize: '0.82rem', alignSelf: 'center' }}>
-            Resmi No: {invoice.invoice_number}
-          </span>
+        <Badge status={typeBadge(invoice)} />
+        <Badge status={statusBadge(invoice)} />
+        {invoice.seller_name && (
+          <span className="muted" style={{ fontSize: '0.82rem', alignSelf: 'center' }}>Satıcı: {invoice.seller_name}</span>
+        )}
+        {invoice.display_id != null && (
+          <span className="muted" style={{ fontSize: '0.82rem', alignSelf: 'center' }}>Sipariş #{invoice.display_id}</span>
         )}
         <span className="muted" style={{ fontSize: '0.82rem', alignSelf: 'center', marginLeft: 'auto' }}>
-          {new Date(invoice.issue_date).toLocaleDateString('tr-TR')}
+          {new Date(invoice.issued_on ?? invoice.created_at).toLocaleDateString('tr-TR')}
         </span>
       </div>
 
@@ -412,90 +452,96 @@ function DetailModal({ invoice, onClose }: { invoice: Invoice; onClose: () => vo
         </div>
       )}
 
-      {/* Parties */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-          gap: '16px',
-          marginBottom: '24px',
-        }}
-      >
-        <PartyCard label="Düzenleyen">
-          <div style={{ fontWeight: 600 }}>{invoice.issuer_name}</div>
-          {invoice.issuer_tax_number && (
-            <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>VKN/TCKN: {invoice.issuer_tax_number}</div>
-          )}
-        </PartyCard>
-        <PartyCard label="Alıcı">
-          <div style={{ fontWeight: 600 }}>{invoice.recipient_name}</div>
-          {invoice.recipient_tax_number && (
-            <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>VKN/TCKN: {invoice.recipient_tax_number}</div>
-          )}
-          {invoice.recipient_email && (
-            <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>{invoice.recipient_email}</div>
-          )}
-          {address && (
-            <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>{address}</div>
-          )}
-        </PartyCard>
-      </div>
-
-      {/* Lines */}
-      <div className="table-container" style={{ marginBottom: '20px' }}>
-        <table>
-          <thead>
-            <tr>
-              <th>Açıklama</th>
-              <th style={{ textAlign: 'right' }}>Adet</th>
-              <th style={{ textAlign: 'right' }}>Birim Fiyat</th>
-              <th style={{ textAlign: 'right' }}>Net</th>
-              <th style={{ textAlign: 'right' }}>KDV</th>
-              <th style={{ textAlign: 'right' }}>Tutar</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lines.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: '20px' }}>
-                  Kalem bilgisi yok.
-                </td>
-              </tr>
-            ) : (
-              lines.map((l, i) => (
-                <tr key={i}>
-                  <td>{l.name}</td>
-                  <td className="nowrap" style={{ textAlign: 'right' }}>{l.quantity}</td>
-                  <td className="nowrap" style={{ textAlign: 'right' }}>{formatMoney(l.unit_price_gross, currency)}</td>
-                  <td className="nowrap" style={{ textAlign: 'right' }}>{formatMoney(l.line_net, currency)}</td>
-                  <td className="nowrap" style={{ textAlign: 'right' }}>
-                    {formatMoney(l.line_kdv, currency)}
-                    <span className="muted" style={{ fontSize: '0.72rem' }}> (%{l.kdv_rate})</span>
-                  </td>
-                  <td className="nowrap" style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(l.line_gross, currency)}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Totals */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '24px' }}>
-        <div style={{ minWidth: '260px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <TotalRow label="Net Toplam" value={formatMoney(invoice.net_total, currency)} />
-          <TotalRow label={`KDV (%${invoice.tax_rate})`} value={formatMoney(invoice.tax_total, currency)} />
-          <div style={{ height: '1px', background: 'var(--border-primary)' }} />
-          <TotalRow label="Genel Toplam" value={formatMoney(invoice.grand_total, currency)} strong />
+      {invoice.sent_at && (
+        <div className="muted" style={{ fontSize: '0.82rem', marginBottom: '16px' }}>
+          Gönderim: {formatDate(invoice.sent_at)}{invoice.provider ? ` · ${invoice.provider === 'manual' ? 'manuel kayıt' : invoice.provider}` : ''}
+          {invoice.external_id ? ` · ${invoice.external_id}` : ''}
         </div>
-      </div>
+      )}
 
-      {/* Manuel kesim — resmi fatura no gir + Düzenlendi işaretle (entegratör gerekmez) */}
-      {invoice.status !== 'sent' && (
+      {isCommission ? (
+        docLoading ? <LoadingState label="Belge yükleniyor..." />
+          : docError || !doc ? <ErrorState message={(docErr as Error)?.message || 'Belge okunamadı.'} />
+          : (
+            <>
+              {/* Parties */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+                <PartyCard label="Düzenleyen" party={doc.seller} />
+                <PartyCard label="Alıcı" party={doc.buyer} />
+              </div>
+
+              {/* Lines */}
+              <div className="table-container" style={{ marginBottom: '20px' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Açıklama</th>
+                      <th style={{ textAlign: 'right' }}>Adet</th>
+                      <th style={{ textAlign: 'right' }}>Net</th>
+                      <th style={{ textAlign: 'right' }}>KDV</th>
+                      <th style={{ textAlign: 'right' }}>Tutar</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lines.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: '20px' }}>
+                          Kalem bilgisi yok.
+                        </td>
+                      </tr>
+                    ) : (
+                      lines.map((l) => (
+                        <tr key={l.id}>
+                          <td>{l.description}</td>
+                          <td className="nowrap" style={{ textAlign: 'right' }}>{l.quantity}</td>
+                          <td className="nowrap" style={{ textAlign: 'right' }}>{formatMoney(l.total - l.tax_total, currency)}</td>
+                          <td className="nowrap" style={{ textAlign: 'right' }}>
+                            {formatMoney(l.tax_total, currency)}
+                            <span className="muted" style={{ fontSize: '0.72rem' }}> (%{l.tax_rate_bps / 100})</span>
+                          </td>
+                          <td className="nowrap" style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(l.total, currency)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Totals */}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '24px' }}>
+                <div style={{ minWidth: '260px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <TotalRow label="Net Toplam" value={formatMoney(doc.total - doc.tax_total, currency)} />
+                  <TotalRow label="KDV" value={formatMoney(doc.tax_total, currency)} />
+                  <div style={{ height: '1px', background: 'var(--border-primary)' }} />
+                  <TotalRow label="Genel Toplam" value={formatMoney(doc.total, currency)} strong />
+                </div>
+              </div>
+            </>
+          )
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+          <div style={partyBox}>
+            <div className="muted" style={partyLabel}>Düzenleyen (Satıcı)</div>
+            <div style={{ fontWeight: 600 }}>{invoice.issuer_name || invoice.seller_name}</div>
+          </div>
+          <div style={partyBox}>
+            <div className="muted" style={partyLabel}>Fatura Tutarı</div>
+            <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{formatMoney(invoice.total, currency)}</div>
+            <div className="muted" style={{ fontSize: '0.76rem' }}>Ürünler + kargo payı, KDV dahil</div>
+          </div>
+          <div style={partyBox}>
+            <div className="muted" style={partyLabel}>Satıcının Fatura Numarası</div>
+            <div style={{ fontWeight: 600 }}>{invoice.number || <span className="muted">Henüz girilmedi</span>}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Manuel kayıt */}
+      {showManual && (
         <div
           style={{
             padding: '14px 16px',
-            marginBottom: '20px',
+            marginBottom: '8px',
             background: 'var(--bg-secondary)',
             border: '1px solid var(--border-primary)',
             borderRadius: 'var(--radius-md)',
@@ -503,7 +549,9 @@ function DetailModal({ invoice, onClose }: { invoice: Invoice; onClose: () => vo
         >
           <div style={{ fontWeight: 600, fontSize: '0.9rem', marginBottom: '4px' }}>Manuel Fatura Kaydı</div>
           <div className="muted" style={{ fontSize: '0.8rem', marginBottom: '10px' }}>
-            Faturayı muhasebeci / entegratör paneli / GİB e-Arşiv'de kestiysen resmi numarasını gir → durum "Düzenlendi" olur.
+            {isCommission
+              ? 'Komisyon faturasını muhasebeci / entegratör paneli / GİB e-Arşiv\'de kestiyseniz resmi numarasını girin → durum "Gönderildi" olur.'
+              : 'Satıcının kestiği satış faturasının numarasını kaydedin veya düzeltin. Tutar, müşterinin ödediğiyle eşleşmelidir.'}
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <input
@@ -513,66 +561,47 @@ function DetailModal({ invoice, onClose }: { invoice: Invoice; onClose: () => vo
               onChange={(e) => setManualNo(e.target.value)}
               style={{ flex: 1, minWidth: '220px' }}
             />
+            <input
+              type="date"
+              value={issuedOn}
+              onChange={(e) => setIssuedOn(e.target.value)}
+              title="Fatura tarihi (boşsa bugün)"
+              style={{ width: 'auto' }}
+            />
             <button
               className="btn btn--primary"
               onClick={() => markMutation.mutate()}
               disabled={markMutation.isPending || !manualNo.trim()}
             >
-              {markMutation.isPending ? <Spinner size={14} /> : <CheckCircle size={16} />} Düzenlendi İşaretle
+              {markMutation.isPending ? <Spinner size={14} /> : <CheckCircle size={16} />} Numarayı Kaydet
             </button>
           </div>
-        </div>
-      )}
-
-      {/* UBL payload */}
-      {invoice.ubl_payload && (
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-            <button className="btn btn--secondary btn--sm" onClick={() => setShowUbl((v) => !v)}>
-              {showUbl ? 'UBL-TR Taslağını Gizle' : 'UBL-TR Taslağını Göster'}
-            </button>
-            <button className="btn btn--secondary btn--sm" onClick={downloadUbl}>
-              <Download size={14} /> JSON indir
-            </button>
-          </div>
-          {showUbl && (
-            <pre
-              style={{
-                margin: 0,
-                padding: '14px',
-                background: 'var(--bg-tertiary)',
-                border: '1px solid var(--border-primary)',
-                borderRadius: 'var(--radius-md)',
-                fontSize: '0.78rem',
-                maxHeight: '320px',
-                overflow: 'auto',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-              }}
-            >
-              {JSON.stringify(invoice.ubl_payload, null, 2)}
-            </pre>
-          )}
         </div>
       )}
     </Modal>
   )
 }
 
-function PartyCard({ label, children }: { label: string; children: React.ReactNode }) {
+const partyBox: React.CSSProperties = {
+  background: 'var(--bg-secondary)',
+  border: '1px solid var(--border-primary)',
+  borderRadius: 'var(--radius-md)',
+  padding: '14px 16px',
+}
+const partyLabel: React.CSSProperties = { fontSize: '0.76rem', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.03em' }
+
+function PartyCard({ label, party }: { label: string; party: GobitParty }) {
   return (
-    <div
-      style={{
-        background: 'var(--bg-secondary)',
-        border: '1px solid var(--border-primary)',
-        borderRadius: 'var(--radius-md)',
-        padding: '14px 16px',
-      }}
-    >
-      <div className="muted" style={{ fontSize: '0.76rem', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-        {label}
-      </div>
-      {children}
+    <div style={partyBox}>
+      <div className="muted" style={partyLabel}>{label}</div>
+      <div style={{ fontWeight: 600 }}>{party.name || '—'}</div>
+      {party.tax_number && (
+        <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>
+          VKN/TCKN: {party.tax_number}{party.tax_office ? ` · ${party.tax_office}` : ''}
+        </div>
+      )}
+      {party.email && <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>{party.email}</div>}
+      {party.address && <div className="muted" style={{ fontSize: '0.8rem', marginTop: '2px' }}>{party.address}</div>}
     </div>
   )
 }
@@ -584,22 +613,6 @@ function TotalRow({ label, value, strong }: { label: string; value: string; stro
       <span style={{ fontWeight: strong ? 700 : 500, fontSize: strong ? '1.05rem' : '0.9rem', color: strong ? 'var(--accent-primary)' : 'var(--text-primary)' }}>
         {value}
       </span>
-    </div>
-  )
-}
-
-function EmptyState({ icon, title, description }: {
-  icon: React.ReactNode
-  title: string
-  description: string
-}) {
-  return (
-    <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '60px 20px', gap: '16px', textAlign: 'center' }}>
-      <div style={{ width: 64, height: 64, borderRadius: 'var(--radius-md)', background: 'var(--bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-        {icon}
-      </div>
-      <h3 style={{ fontSize: '1.1rem', fontWeight: 600 }}>{title}</h3>
-      <p style={{ color: 'var(--text-tertiary)', maxWidth: 400, fontSize: '0.9rem' }}>{description}</p>
     </div>
   )
 }

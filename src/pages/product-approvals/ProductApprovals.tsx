@@ -9,53 +9,46 @@ import Pagination from '../../components/ui/Pagination'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
 import { formatMoney } from '../../lib/format'
 import type { StatusMeta } from '../../lib/statusLabels'
+import type { GobitProduct, Rejection, SellerProduct, SellerRef, SellerVariant } from '../products/catalog'
 
 const LIMIT = 20
-
-interface ApprovalVariantPrice {
-  amount: number
-  currency_code: string
-}
-
-interface ApprovalVariant {
-  sku: string | null
-  prices: ApprovalVariantPrice[]
-}
 
 interface AiModeration {
   action?: string
   verdict?: string
   confidence?: number
   reason?: string
+  at?: string
 }
 interface AiSuggestions {
   suggested_category?: string
   description?: string
   bullet_points?: string[]
   tags?: string[]
-}
-interface Rejection {
-  reason?: string | null
   at?: string
 }
-interface ApprovalProduct {
-  id: string
-  title: string
-  status: string
-  thumbnail: string | null
-  handle: string
-  created_at: string
-  seller: { id: string; name: string; handle: string } | null
-  variants: ApprovalVariant[]
-  metadata: {
-    ai_moderation?: AiModeration
-    ai_suggestions?: AiSuggestions
-    rejection?: Rejection
-    last_rejection?: Rejection
-  } | null
+/** AI değerlendirmesi + içerik önerisi (kuyruk satırında ya da eski ürünün metadata'sında). */
+interface AiMetadata {
+  ai_moderation?: AiModeration
+  ai_suggestions?: AiSuggestions
+}
+
+/**
+ * Kuyruk satırı: satıcı ürünü + satıcısı (katalog-API §2) ve AI denetiminin
+ * sonucu (moderasyon-API §1). Taşınmadan önce denetlenen eski ürünlerde AI
+ * alanları satırda yoktur; o zaman gobit ürününün metadata'sına düşülür.
+ */
+interface ApprovalProduct extends SellerProduct, AiMetadata {
+  seller: SellerRef | null
+  ai_screening_pending?: boolean
+}
+
+/** Satırda AI verisi yoksa (eski ürün) metadata'dan okunmalı mı? */
+function needsMetadataFallback(p: ApprovalProduct): boolean {
+  return !p.ai_moderation && !p.ai_suggestions && !p.ai_screening_pending
 }
 
 /**
@@ -63,9 +56,9 @@ interface ApprovalProduct {
  * düzeltip yeniden onaya gönderdiği ürünün önceki reddini temsil eder — ikincisi
  * "aynı hatayı tekrar etmiş mi?" kontrolü için onay kuyruğunda değerlidir.
  */
-function RejectionInfo({ metadata }: { metadata: ApprovalProduct['metadata'] }) {
-  const active = metadata?.rejection
-  const previous = metadata?.last_rejection
+function RejectionInfo({ rejection, lastRejection }: { rejection?: Rejection | null; lastRejection?: Rejection | null }) {
+  const active = rejection?.reason ? rejection : null
+  const previous = lastRejection
   const shown = active ?? previous
   if (!shown?.reason) return null
   const isPrevious = !active
@@ -82,10 +75,10 @@ function RejectionInfo({ metadata }: { metadata: ApprovalProduct['metadata'] }) 
 }
 
 /** Ürünün AI değerlendirmesini ve içerik önerisini kompakt gösterir. */
-function ProductAiInfo({ metadata }: { metadata: ApprovalProduct['metadata'] }) {
+function ProductAiInfo({ metadata, pending }: { metadata?: AiMetadata | null; pending?: boolean }) {
   const mod = metadata?.ai_moderation
   const sug = metadata?.ai_suggestions
-  if (!mod && !sug) return null
+  if (!mod && !sug && !pending) return null
   const map: Record<string, { label: string; color: string; bg: string }> = {
     auto_approve: { label: 'AI: Onaylanabilir', color: '#047857', bg: '#ecfdf5' },
     auto_reject: { label: 'AI: Reddedildi', color: '#b91c1c', bg: '#fef2f2' },
@@ -95,6 +88,14 @@ function ProductAiInfo({ metadata }: { metadata: ApprovalProduct['metadata'] }) 
   const m = mod?.action ? (map[mod.action] ?? map.error) : null
   return (
     <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {pending && (
+        <span
+          title="Bekleyen sürüm henüz otomatik denetimden geçmedi"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.68rem', fontWeight: 700, padding: '2px 8px', borderRadius: 999, color: '#1d4ed8', background: '#eff6ff', width: 'fit-content' }}
+        >
+          🤖 AI inceliyor…
+        </span>
+      )}
       {m && (
         <span
           title={mod?.reason || ''}
@@ -118,13 +119,6 @@ function ProductAiInfo({ metadata }: { metadata: ApprovalProduct['metadata'] }) 
   )
 }
 
-interface ApprovalsResponse {
-  products: ApprovalProduct[]
-  count: number
-  offset: number
-  limit: number
-}
-
 function approvalStatus(status: string): StatusMeta {
   if (status === 'published') return { label: 'Yayında', variant: 'success' }
   if (status === 'rejected') return { label: 'Reddedildi', variant: 'danger' }
@@ -132,11 +126,9 @@ function approvalStatus(status: string): StatusMeta {
   return { label: 'Onay Bekliyor', variant: 'warning' }
 }
 
-function variantPrice(variant: ApprovalVariant | undefined): string {
-  if (!variant) return '-'
-  const price = variant.prices?.find((p) => p.currency_code?.toLowerCase() === 'try') ?? variant.prices?.[0]
-  if (!price) return '-'
-  return formatMoney(price.amount, price.currency_code)
+function variantPrice(variant: SellerVariant | undefined): string {
+  if (!variant || typeof variant.price !== 'number') return '-'
+  return formatMoney(variant.price)
 }
 
 export default function ProductApprovals() {
@@ -148,14 +140,34 @@ export default function ProductApprovals() {
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['product-approvals', offset, statusFilter],
     queryFn: () =>
-      api.get<ApprovalsResponse>('/admin/product-approvals', {
+      api.get<Page<ApprovalProduct>>('/admin/v1/marketplace/product-approvals', {
         status: statusFilter,
         limit: LIMIT,
         offset,
       }),
     placeholderData: keepPreviousData,
   })
-  const products = data?.products ?? []
+  const products = data?.items ?? []
+
+  // AI değerlendirmesi kuyruk satırında gelir. Yalnız satırında AI verisi
+  // olmayan (taşınmadan önce denetlenmiş) ürünler için gobit metadata'sı okunur.
+  const ids = products.filter(needsMetadataFallback).map((p) => p.id)
+  const { data: aiById } = useQuery({
+    queryKey: ['product-approvals-ai', ids],
+    queryFn: async () => {
+      const entries = await Promise.all(
+        ids.map((id) =>
+          api
+            .get<GobitProduct>(`/admin/v1/products/${id}`)
+            .then((p) => [id, (p?.metadata ?? null) as AiMetadata | null] as const)
+            .catch(() => [id, null] as const)
+        )
+      )
+      return Object.fromEntries(entries) as Record<string, AiMetadata | null>
+    },
+    enabled: ids.length > 0,
+    staleTime: 5 * 60_000,
+  })
 
   // Reddedilecek ürün (modal açık) + gerekçe metni.
   const [rejecting, setRejecting] = useState<ApprovalProduct | null>(null)
@@ -163,7 +175,7 @@ export default function ProductApprovals() {
 
   const actionMutation = useMutation({
     mutationFn: ({ id, action, reason }: { id: string; action: 'publish' | 'reject'; reason?: string }) =>
-      api.post<{ id: string; status: string }>(`/admin/product-approvals/${id}`, {
+      api.post<{ id: string; status: string }>(`/admin/v1/marketplace/product-approvals/${id}`, {
         action,
         ...(reason ? { reason } : {}),
       }),
@@ -176,6 +188,7 @@ export default function ProductApprovals() {
       setRejecting(null)
       setReason('')
       qc.invalidateQueries({ queryKey: ['product-approvals'] })
+      qc.invalidateQueries({ queryKey: ['products'] })
     },
     onError: (e: Error) => notify(e.message, 'error'),
   })
@@ -217,6 +230,7 @@ export default function ProductApprovals() {
             <option value="proposed">Onay Bekleyen</option>
             <option value="published">Yayında</option>
             <option value="rejected">Reddedilen</option>
+            <option value="draft">Taslak (satıcıda)</option>
           </select>
         </div>
 
@@ -271,8 +285,11 @@ export default function ProductApprovals() {
                             <div>
                               <div style={{ fontWeight: 600 }}>{p.title}</div>
                               <div className="muted" style={{ fontSize: '0.76rem' }}>{p.handle}</div>
-                              <ProductAiInfo metadata={p.metadata} />
-                              <RejectionInfo metadata={p.metadata} />
+                              <ProductAiInfo
+                                metadata={needsMetadataFallback(p) ? aiById?.[p.id] : p}
+                                pending={p.ai_screening_pending}
+                              />
+                              <RejectionInfo rejection={p.rejection} lastRejection={p.last_rejection} />
                             </div>
                           </div>
                         </td>
@@ -298,7 +315,7 @@ export default function ProductApprovals() {
                         </td>
                         <td className="muted" style={{ fontSize: '0.82rem' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <Calendar size={13} /> {new Date(p.created_at).toLocaleDateString('tr-TR')}
+                            <Calendar size={13} /> {new Date(p.submitted_at ?? p.created_at ?? '').toLocaleDateString('tr-TR')}
                           </span>
                         </td>
                         <td>
@@ -333,7 +350,7 @@ export default function ProductApprovals() {
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>

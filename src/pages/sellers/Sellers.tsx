@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Store,
   Search,
@@ -9,7 +9,6 @@ import {
   Check,
   Ban,
   Trash2,
-  Percent,
   Home,
   Wallet,
   Star,
@@ -18,74 +17,68 @@ import {
 import Header from '../../components/layout/Header'
 import Modal from '../../components/ui/Modal'
 import Badge from '../../components/ui/Badge'
-import { CarrierLogo } from '../../components/ui/CarrierLogo'
 import Pagination from '../../components/ui/Pagination'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { LoadingState } from '../../components/ui/Spinner'
-import { ErrorState } from '../../components/ui/StateBox'
+import { ErrorState, EmptyState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
 import { api } from '../../lib/api'
-import { formatMoney } from '../../lib/format'
-import { sellerOrderStage, type StatusMeta } from '../../lib/statusLabels'
+import type { StatusMeta } from '../../lib/statusLabels'
+import type { ScorecardComparisonRow } from '../../lib/scorecard'
+import { bpsLabel, type Seller, type SellerStatus } from './seller-detail-types'
+import { OrdersTab } from './seller-orders-tab'
 
 const LIMIT = 20
 
-type SellerStatus = 'pending' | 'active' | 'suspended'
-
-interface Seller {
-  id: string
-  handle: string
-  name: string
-  legal_name: string | null
-  email: string | null
-  phone: string | null
-  status: SellerStatus
-  commission_rate: number
-  tax_number: string | null
-  iban: string | null
-  account_holder: string | null
-  is_house: boolean
-  rating_sum?: number
-  rating_count?: number
-  created_at: string
-}
-
-function sellerRating(s: Seller): { avg: number; count: number } | null {
-  const count = s.rating_count ?? 0
-  if (count <= 0) return null
-  const sum = s.rating_sum ?? 0
-  return { avg: Math.round((sum / count) * 10) / 10, count }
-}
-
 interface SellerForm {
   name: string
+  handle: string
   legal_name: string
   email: string
   phone: string
   tax_number: string
+  tax_office: string
   iban: string
   account_holder: string
+  /** Yüzde olarak girilir, baz puan olarak gönderilir. */
   commission_rate: number
   status: SellerStatus
 }
 
 const EMPTY_FORM: SellerForm = {
   name: '',
+  handle: '',
   legal_name: '',
   email: '',
   phone: '',
   tax_number: '',
+  tax_office: '',
   iban: '',
   account_holder: '',
   commission_rate: 10,
   status: 'active',
 }
 
-function statusBadge(status: SellerStatus) {
-  if (status === 'active') return { label: 'Aktif', variant: 'success' as const }
-  if (status === 'suspended') return { label: 'Askıda', variant: 'danger' as const }
-  return { label: 'Beklemede', variant: 'warning' as const }
+function statusBadge(status: SellerStatus): StatusMeta {
+  if (status === 'active') return { label: 'Aktif', variant: 'success' }
+  if (status === 'suspended') return { label: 'Askıda', variant: 'danger' }
+  return { label: 'Beklemede', variant: 'warning' }
 }
+
+/** Mağaza adından vitrin adresi (handle) üretir: Türkçe harfleri sadeleştirir, boşlukları tire yapar. */
+function slugify(name: string): string {
+  const map: Record<string, string> = { ç: 'c', ğ: 'g', ı: 'i', i: 'i', ö: 'o', ş: 's', ü: 'u' }
+  return name
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[çğıiöşü]/g, (c) => map[c] ?? c)
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+type Confirm = { kind: 'suspend' | 'delete'; seller: Seller } | null
 
 export default function Sellers() {
   const { notify } = useToast()
@@ -98,29 +91,83 @@ export default function Sellers() {
   const [creating, setCreating] = useState(false)
   const [form, setForm] = useState<SellerForm>(EMPTY_FORM)
   const [payoutSeller, setPayoutSeller] = useState<Seller | null>(null)
+  const [confirm, setConfirm] = useState<Confirm>(null)
   const debounced = useDebounce(search)
 
+  // gobit satıcı listesini sayfalamadan tek seferde verir; arama, filtre ve sayfa burada.
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['sellers', offset, debounced, statusFilter],
-    queryFn: () =>
-      api.get<{ sellers: Seller[]; count: number }>('/admin/sellers', {
-        limit: LIMIT,
-        offset,
-        q: debounced || undefined,
-        status: statusFilter || undefined,
-      }),
-    placeholderData: keepPreviousData,
+    queryKey: ['sellers'],
+    queryFn: () => api.get<Seller[]>('/admin/v1/marketplace/sellers'),
   })
-  const sellers = data?.sellers ?? []
+
+  // Puan sütunu için karne karşılaştırması (yayındaki mağaza yorumlarının ortalaması).
+  const { data: cards } = useQuery({
+    queryKey: ['seller-scorecards', ''],
+    queryFn: () => api.get<{ items: ScorecardComparisonRow[]; total: number }>('/admin/v1/marketplace/seller-scorecards'),
+    staleTime: 5 * 60 * 1000,
+  })
+  const ratingOf = useMemo(() => {
+    const m = new Map<string, { avg: number; count: number }>()
+    for (const r of cards?.items ?? []) if (r.rating_count > 0) m.set(r.seller_id, { avg: r.rating_avg, count: r.rating_count })
+    return m
+  }, [cards])
+
+  const filtered = useMemo(() => {
+    const q = debounced.trim().toLocaleLowerCase('tr-TR')
+    return (data ?? []).filter((s) => {
+      if (statusFilter && s.status !== statusFilter) return false
+      if (!q) return true
+      return [s.name, s.legal_name, s.email, s.handle, s.tax_number]
+        .some((v) => (v ?? '').toLocaleLowerCase('tr-TR').includes(q))
+    })
+  }, [data, debounced, statusFilter])
+  const sellers = filtered.slice(offset, offset + LIMIT)
+
+  function invalidate() {
+    qc.invalidateQueries({ queryKey: ['sellers'] })
+    qc.invalidateQueries({ queryKey: ['seller-overview'] })
+    qc.invalidateQueries({ queryKey: ['seller-scorecards'] })
+  }
 
   const saveMutation = useMutation({
-    mutationFn: (payload: { id?: string; body: Partial<SellerForm> }) =>
-      payload.id
-        ? api.post(`/admin/sellers/${payload.id}`, payload.body)
-        : api.post('/admin/sellers', payload.body),
+    mutationFn: async ({ seller, f }: { seller: Seller | null; f: SellerForm }) => {
+      const rate = Math.round(Number(f.commission_rate) * 100)
+      let saved: Seller
+      if (seller) {
+        saved = await api.patch<Seller>(`/admin/v1/marketplace/sellers/${seller.id}`, {
+          name: f.name.trim(),
+          legal_name: f.legal_name.trim(),
+          email: f.email.trim(),
+          phone: f.phone.trim(),
+          tax_number: f.tax_number.trim(),
+          tax_office: f.tax_office.trim(),
+          iban: f.iban.replace(/\s+/g, '').toUpperCase(),
+          account_holder: f.account_holder.trim(),
+          ...(seller.is_house ? {} : { commission_rate_bps: rate }),
+        })
+      } else {
+        saved = await api.post<Seller>('/admin/v1/marketplace/sellers', {
+          handle: f.handle.trim() || slugify(f.name),
+          name: f.name.trim(),
+          legal_name: f.legal_name.trim(),
+          email: f.email.trim(),
+          phone: f.phone.trim(),
+          tax_number: f.tax_number.trim(),
+          tax_office: f.tax_office.trim(),
+          iban: f.iban.replace(/\s+/g, '').toUpperCase(),
+          account_holder: f.account_holder.trim(),
+          commission_rate_bps: rate,
+        })
+      }
+      // Durum ayrı uçtan yazılır; yeni satıcı "beklemede" doğar.
+      if (saved.status !== f.status) {
+        saved = await api.post<Seller>(`/admin/v1/marketplace/sellers/${saved.id}/status`, { status: f.status })
+      }
+      return saved
+    },
     onSuccess: (_r, vars) => {
-      notify(vars.id ? 'Satıcı güncellendi.' : 'Satıcı oluşturuldu.')
-      qc.invalidateQueries({ queryKey: ['sellers'] })
+      notify(vars.seller ? 'Satıcı güncellendi.' : 'Satıcı oluşturuldu.')
+      invalidate()
       closeForm()
     },
     onError: (e: Error) => notify(e.message, 'error'),
@@ -128,21 +175,30 @@ export default function Sellers() {
 
   const statusMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: SellerStatus }) =>
-      api.post(`/admin/sellers/${id}`, { status }),
+      api.post<Seller>(`/admin/v1/marketplace/sellers/${id}/status`, { status }),
     onSuccess: (_r, vars) => {
       notify(vars.status === 'active' ? 'Satıcı aktifleştirildi.' : 'Satıcı askıya alındı.')
-      qc.invalidateQueries({ queryKey: ['sellers'] })
+      setConfirm(null)
+      invalidate()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      setConfirm(null)
+      notify(e.message, 'error')
+    },
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/sellers/${id}`),
-    onSuccess: () => {
-      notify('Satıcı silindi.')
-      qc.invalidateQueries({ queryKey: ['sellers'] })
+    mutationFn: (id: string) =>
+      api.delete<{ id: string; deleted: boolean; products_deleted: number; accounts_deleted: number }>(`/admin/v1/marketplace/sellers/${id}`),
+    onSuccess: (r) => {
+      notify(`Satıcı silindi (${r.products_deleted} ürün, ${r.accounts_deleted} panel hesabı).`)
+      setConfirm(null)
+      invalidate()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      setConfirm(null)
+      notify(e.message, 'error')
+    },
   })
 
   function openCreate() {
@@ -156,13 +212,15 @@ export default function Sellers() {
     setEditing(s)
     setForm({
       name: s.name,
-      legal_name: s.legal_name ?? '',
-      email: s.email ?? '',
-      phone: s.phone ?? '',
-      tax_number: s.tax_number ?? '',
-      iban: s.iban ?? '',
-      account_holder: s.account_holder ?? '',
-      commission_rate: s.commission_rate,
+      handle: s.handle,
+      legal_name: s.legal_name,
+      email: s.email,
+      phone: s.phone,
+      tax_number: s.tax_number,
+      tax_office: s.tax_office,
+      iban: s.iban,
+      account_holder: s.account_holder,
+      commission_rate: s.commission_rate_bps / 100,
       status: s.status,
     })
   }
@@ -178,30 +236,16 @@ export default function Sellers() {
       notify('Satıcı adı zorunludur.', 'error')
       return
     }
-    const body: Partial<SellerForm> = {
-      name: form.name.trim(),
-      legal_name: form.legal_name.trim() || undefined,
-      email: form.email.trim() || undefined,
-      phone: form.phone.trim() || undefined,
-      tax_number: form.tax_number.trim() || undefined,
-      iban: form.iban.trim() || undefined,
-      account_holder: form.account_holder.trim() || undefined,
-      commission_rate: Number(form.commission_rate),
-      status: form.status,
+    const rate = Number(form.commission_rate)
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      notify('Komisyon oranı 0 ile 100 arasında olmalıdır.', 'error')
+      return
     }
-    saveMutation.mutate({ id: editing?.id, body })
-  }
-
-  function handleSuspend(s: Seller) {
-    if (window.confirm(`"${s.name}" satıcısını askıya almak istediğinize emin misiniz? Satışları durur.`)) {
-      statusMutation.mutate({ id: s.id, status: 'suspended' })
+    if (!editing && !(form.handle.trim() || slugify(form.name))) {
+      notify('Vitrin adresi (handle) üretilemedi; elle girin.', 'error')
+      return
     }
-  }
-
-  function handleDelete(s: Seller) {
-    if (window.confirm(`"${s.name}" satıcısını kalıcı olarak silmek istediğinize emin misiniz?`)) {
-      deleteMutation.mutate(s.id)
-    }
+    saveMutation.mutate({ seller: editing, f: form })
   }
 
   const formOpen = creating || !!editing
@@ -217,7 +261,7 @@ export default function Sellers() {
             <Search size={16} />
             <input
               type="text"
-              placeholder="Satıcı adı, e-posta veya unvan ara..."
+              placeholder="Satıcı adı, e-posta, unvan veya vergi no ara..."
               className="header__search-input"
               style={{ width: '100%' }}
               value={search}
@@ -271,112 +315,111 @@ export default function Sellers() {
                   </tr>
                 </thead>
                 <tbody>
-                  {sellers.map((s) => (
-                    <tr key={s.id}>
-                      <td>
-                        <div>
-                          <Link
-                            to={`/sellers/${s.id}`}
-                            style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: 'inherit' }}
-                            className="seller-name-link"
-                          >
-                            {s.is_house ? <Home size={14} className="muted" /> : <Store size={14} className="muted" />}
-                            {s.name}
-                            {s.is_house && <Badge status={{ label: 'Ana Mağaza', variant: 'info' }} />}
-                          </Link>
-                          <div className="muted" style={{ fontSize: '0.78rem', marginTop: '2px' }}>
-                            /{s.handle}{s.tax_number ? ` · VKN: ${s.tax_number}` : ''}
+                  {sellers.map((s) => {
+                    const r = ratingOf.get(s.id)
+                    return (
+                      <tr key={s.id}>
+                        <td>
+                          <div>
+                            <Link
+                              to={`/sellers/${s.id}`}
+                              style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: 'inherit' }}
+                              className="seller-name-link"
+                            >
+                              {s.is_house ? <Home size={14} className="muted" /> : <Store size={14} className="muted" />}
+                              {s.name}
+                              {s.is_house && <Badge status={{ label: 'Ana Mağaza', variant: 'info' }} />}
+                            </Link>
+                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: '2px' }}>
+                              /{s.handle}{s.tax_number ? ` · VKN: ${s.tax_number}` : ''}
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ fontSize: '0.85rem' }}>
-                          <div>{s.email || <span className="muted">—</span>}</div>
-                          <div className="muted" style={{ fontSize: '0.78rem' }}>{s.phone || ''}</div>
-                        </div>
-                      </td>
-                      <td>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.875rem' }}>
-                          <Percent size={13} className="muted" /> %{s.commission_rate}
-                        </span>
-                      </td>
-                      <td>
-                        {(() => {
-                          const r = sellerRating(s)
-                          return r ? (
+                        </td>
+                        <td>
+                          <div style={{ fontSize: '0.85rem' }}>
+                            <div>{s.email || <span className="muted">—</span>}</div>
+                            <div className="muted" style={{ fontSize: '0.78rem' }}>{s.phone || ''}</div>
+                          </div>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: '0.875rem' }}>{bpsLabel(s.commission_rate_bps)}</span>
+                        </td>
+                        <td>
+                          {r ? (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.875rem' }}>
                               <Star size={13} style={{ fill: 'var(--accent-warning)', color: 'var(--accent-warning)' }} />
                               {r.avg.toFixed(1)} <span className="muted">({r.count})</span>
                             </span>
                           ) : (
                             <span className="muted" style={{ fontSize: '0.85rem' }}>—</span>
-                          )
-                        })()}
-                      </td>
-                      <td>
-                        <Badge status={statusBadge(s.status)} />
-                      </td>
-                      <td>
-                        <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                          <button
-                            className="btn btn--primary btn--sm"
-                            title="Detaylı Yönetim"
-                            onClick={() => navigate(`/sellers/${s.id}`)}
-                          >
-                            Detay <ArrowRight size={13} />
-                          </button>
-                          <button
-                            className="btn btn--secondary btn--icon btn--sm"
-                            title="Ödemeler / Siparişler"
-                            onClick={() => setPayoutSeller(s)}
-                          >
-                            <Wallet size={14} />
-                          </button>
-                          <button
-                            className="btn btn--secondary btn--icon btn--sm"
-                            title="Düzenle"
-                            onClick={() => openEdit(s)}
-                          >
-                            <Pencil size={14} />
-                          </button>
-                          {s.status !== 'active' && (
+                          )}
+                        </td>
+                        <td>
+                          <Badge status={statusBadge(s.status)} />
+                        </td>
+                        <td>
+                          <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                            <button
+                              className="btn btn--primary btn--sm"
+                              title="Detaylı Yönetim"
+                              onClick={() => navigate(`/sellers/${s.id}`)}
+                            >
+                              Detay <ArrowRight size={13} />
+                            </button>
                             <button
                               className="btn btn--secondary btn--icon btn--sm"
-                              style={{ color: 'var(--accent-success)' }}
-                              title="Aktifleştir"
-                              onClick={() => statusMutation.mutate({ id: s.id, status: 'active' })}
+                              title="Ödemeler / Siparişler"
+                              onClick={() => setPayoutSeller(s)}
                             >
-                              <Check size={14} />
+                              <Wallet size={14} />
                             </button>
-                          )}
-                          {s.status === 'active' && !s.is_house && (
                             <button
                               className="btn btn--secondary btn--icon btn--sm"
-                              style={{ color: 'var(--accent-warning)' }}
-                              title="Askıya Al"
-                              onClick={() => handleSuspend(s)}
+                              title="Düzenle"
+                              onClick={() => openEdit(s)}
                             >
-                              <Ban size={14} />
+                              <Pencil size={14} />
                             </button>
-                          )}
-                          {!s.is_house && (
-                            <button
-                              className="btn btn--secondary btn--icon btn--sm"
-                              style={{ color: 'var(--accent-danger)' }}
-                              title="Sil"
-                              onClick={() => handleDelete(s)}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            {s.status !== 'active' && (
+                              <button
+                                className="btn btn--secondary btn--icon btn--sm"
+                                style={{ color: 'var(--accent-success)' }}
+                                title="Aktifleştir"
+                                disabled={statusMutation.isPending}
+                                onClick={() => statusMutation.mutate({ id: s.id, status: 'active' })}
+                              >
+                                <Check size={14} />
+                              </button>
+                            )}
+                            {s.status === 'active' && !s.is_house && (
+                              <button
+                                className="btn btn--secondary btn--icon btn--sm"
+                                style={{ color: 'var(--accent-warning)' }}
+                                title="Askıya Al"
+                                onClick={() => setConfirm({ kind: 'suspend', seller: s })}
+                              >
+                                <Ban size={14} />
+                              </button>
+                            )}
+                            {!s.is_house && (
+                              <button
+                                className="btn btn--secondary btn--icon btn--sm"
+                                style={{ color: 'var(--accent-danger)' }}
+                                title="Sil"
+                                onClick={() => setConfirm({ kind: 'delete', seller: s })}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={filtered.length} onChange={setOffset} />
           </>
         )}
       </div>
@@ -400,6 +443,14 @@ export default function Sellers() {
             <Field label="Satıcı Adı *">
               <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Görünen ad" />
             </Field>
+            <Field label={editing ? 'Vitrin Adresi' : 'Vitrin Adresi (boşsa addan üretilir)'}>
+              <input
+                value={form.handle}
+                disabled={!!editing}
+                onChange={(e) => setForm({ ...form, handle: e.target.value })}
+                placeholder={slugify(form.name) || 'magaza-adi'}
+              />
+            </Field>
             <Field label="Yasal Unvan">
               <input value={form.legal_name} onChange={(e) => setForm({ ...form, legal_name: e.target.value })} placeholder="Ticari unvan" />
             </Field>
@@ -412,11 +463,16 @@ export default function Sellers() {
             <Field label="Vergi / TC No">
               <input value={form.tax_number} onChange={(e) => setForm({ ...form, tax_number: e.target.value })} />
             </Field>
-            <Field label="Komisyon (%)">
+            <Field label="Vergi Dairesi">
+              <input value={form.tax_office} onChange={(e) => setForm({ ...form, tax_office: e.target.value })} />
+            </Field>
+            <Field label={editing?.is_house ? 'Komisyon (%) — ana mağaza her zaman %0' : 'Komisyon (%)'}>
               <input
                 type="number"
                 min={0}
                 max={100}
+                step={0.5}
+                disabled={!!editing?.is_house}
                 value={form.commission_rate}
                 onChange={(e) => setForm({ ...form, commission_rate: Number(e.target.value) })}
               />
@@ -435,259 +491,44 @@ export default function Sellers() {
               </select>
             </Field>
           </div>
+          {!editing && (
+            <p className="muted" style={{ fontSize: '0.78rem', marginTop: '14px' }}>
+              Satıcı oluşturulduktan sonra detay sayfasındaki "Bilgiler & Ayarlar" sekmesinden mağaza sahibini panele davet edin.
+            </p>
+          )}
         </Modal>
       )}
 
       {/* Payout / Orders Modal */}
       {payoutSeller && (
-        <PayoutModal seller={payoutSeller} onClose={() => setPayoutSeller(null)} />
+        <Modal title={`Ödemeler / Siparişler: ${payoutSeller.name}`} onClose={() => setPayoutSeller(null)} size="lg">
+          <OrdersTab sellerId={payoutSeller.id} sellerName={payoutSeller.name} />
+        </Modal>
+      )}
+
+      {confirm?.kind === 'suspend' && (
+        <ConfirmDialog
+          title="Satıcıyı Askıya Al"
+          message={`"${confirm.seller.name}" satıcısını askıya almak istediğinize emin misiniz? Satışları durur.`}
+          confirmLabel="Askıya Al"
+          danger
+          loading={statusMutation.isPending}
+          onConfirm={() => statusMutation.mutate({ id: confirm.seller.id, status: 'suspended' })}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
+      {confirm?.kind === 'delete' && (
+        <ConfirmDialog
+          title="Satıcıyı Sil"
+          message={`"${confirm.seller.name}" kalıcı olarak silinecek; ürünleri ve panel hesapları da silinir. Sipariş, ödeme, yorum veya talep geçmişi olan satıcı silinemez — onu askıya alın.`}
+          confirmLabel="Kalıcı Olarak Sil"
+          danger
+          loading={deleteMutation.isPending}
+          onConfirm={() => deleteMutation.mutate(confirm.seller.id)}
+          onCancel={() => setConfirm(null)}
+        />
       )}
     </>
-  )
-}
-
-const PAYOUT_LIMIT = 20
-
-interface SellerOrder {
-  id: string
-  display_id: number
-  customer_email: string | null
-  currency_code: string
-  subtotal: number
-  commission_rate: number
-  commission_amount: number
-  seller_earning: number
-  item_count: number
-  items: unknown
-  fulfillment_status: string
-  payout_status: string
-  carrier: string | null
-  tracking_number: string | null
-  tracking_url: string | null
-  paid_at: string | null
-  created_at: string
-}
-
-interface PayoutSummary {
-  currency_code: string
-  total_earning: number
-  total_commission: number
-  total_returned?: number
-  pending_balance: number
-  eligible_balance: number
-  paid_total: number
-}
-
-interface SellerOrdersResponse {
-  orders: SellerOrder[]
-  count: number
-  offset: number
-  limit: number
-  summary: PayoutSummary
-}
-
-function payoutStatusBadge(status: string): StatusMeta {
-  if (status === 'paid') return { label: 'Ödendi', variant: 'success' }
-  if (status === 'eligible') return { label: 'Ödenebilir', variant: 'info' }
-  return { label: 'Hakediş Bekliyor', variant: 'warning' }
-}
-
-
-function PayoutModal({ seller, onClose }: { seller: Seller; onClose: () => void }) {
-  const { notify } = useToast()
-  const qc = useQueryClient()
-  const [offset, setOffset] = useState(0)
-  const [payoutFilter, setPayoutFilter] = useState<string>('')
-
-  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['seller-orders', seller.id, payoutFilter, offset],
-    queryFn: () =>
-      api.get<SellerOrdersResponse>(`/admin/sellers/${seller.id}/orders`, {
-        payout: payoutFilter || undefined,
-        limit: PAYOUT_LIMIT,
-        offset,
-      }),
-    placeholderData: keepPreviousData,
-  })
-
-  const orders = data?.orders ?? []
-  const summary = data?.summary
-  const eligibleBalance = summary?.eligible_balance ?? 0
-  const pendingBalance = summary?.pending_balance ?? 0
-  const currency = summary?.currency_code
-
-  const payoutMutation = useMutation({
-    mutationFn: () =>
-      api.post<{ paid_count: number; paid_amount?: number; message?: string }>(`/admin/sellers/${seller.id}/payout`, {}),
-    onSuccess: (r) => {
-      if (r.paid_count > 0) {
-        notify(`${r.paid_count} sipariş ödendi (${formatMoney(r.paid_amount, currency)}).`)
-      } else {
-        notify(r.message || 'Ödenebilir sipariş bulunmuyor.')
-      }
-      qc.invalidateQueries({ queryKey: ['seller-orders', seller.id] })
-      qc.invalidateQueries({ queryKey: ['sellers'] })
-    },
-    onError: (e: Error) => notify(e.message, 'error'),
-  })
-
-  const settleMutation = useMutation({
-    mutationFn: () => api.post<{ ok: boolean; settled: number; hakedis_days: number }>('/admin/settle-payouts', {}),
-    onSuccess: (r) => {
-      notify(`${r.settled} sipariş hakediş etti (${r.hakedis_days} gün).`)
-      qc.invalidateQueries({ queryKey: ['seller-orders'] })
-    },
-    onError: (e: Error) => notify(e.message, 'error'),
-  })
-
-  function handlePayout() {
-    if (eligibleBalance <= 0) return
-    if (window.confirm(`"${seller.name}" için ödenebilir tüm siparişleri ödendi olarak işaretlemek istediğinize emin misiniz?`)) {
-      payoutMutation.mutate()
-    }
-  }
-
-  return (
-    <Modal title={`Ödemeler / Siparişler: ${seller.name}`} onClose={onClose} size="lg">
-      {/* Summary */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-          gap: '12px',
-          marginBottom: '20px',
-        }}
-      >
-        <SummaryCard label="Toplam Kazanç" value={formatMoney(summary?.total_earning, currency)} />
-        <SummaryCard label="Toplam Komisyon" value={formatMoney(summary?.total_commission, currency)} />
-        <SummaryCard label="İade Edilen" value={formatMoney(summary?.total_returned ?? 0, currency)} />
-        <SummaryCard label="Ödenen" value={formatMoney(summary?.paid_total, currency)} />
-        <SummaryCard label="Hakediş Bekleyen" value={formatMoney(pendingBalance, currency)} />
-        <SummaryCard label="Ödenebilir Bakiye" value={formatMoney(eligibleBalance, currency)} highlight />
-      </div>
-
-      {/* Toolbar */}
-      <div style={{ display: 'flex', gap: '12px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-        <select
-          value={payoutFilter}
-          onChange={(e) => {
-            setPayoutFilter(e.target.value)
-            setOffset(0)
-          }}
-          style={{ width: 'auto', minWidth: '160px' }}
-        >
-          <option value="">Tümü</option>
-          <option value="pending">Hakediş Bekleyen</option>
-          <option value="eligible">Ödenebilir</option>
-          <option value="paid">Ödenen</option>
-        </select>
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <button
-            className="btn btn--secondary"
-            onClick={() => settleMutation.mutate()}
-            disabled={settleMutation.isPending}
-            title="Hakediş süresi dolan kargolanmış siparişleri ödenebilir yapar"
-          >
-            {settleMutation.isPending ? 'Çalışıyor...' : 'Hakedişi Çalıştır'}
-          </button>
-          <button
-            className="btn btn--primary"
-            onClick={handlePayout}
-            disabled={eligibleBalance <= 0 || payoutMutation.isPending}
-          >
-            <Wallet size={16} /> {payoutMutation.isPending ? 'İşleniyor...' : 'Ödenebilirleri Öde'}
-          </button>
-        </div>
-      </div>
-
-      {/* Hakediş note */}
-      <p className="muted" style={{ fontSize: '0.78rem', marginBottom: '16px', marginTop: '-4px' }}>
-        Kargolanan siparişler hakediş süresi (varsayılan 14 gün) sonunda ödenebilir olur; ödeme yalnız "Ödenebilir" tutar için yapılır.
-      </p>
-
-      {/* Content */}
-      {isLoading ? (
-        <LoadingState label="Siparişler yükleniyor..." />
-      ) : isError ? (
-        <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
-      ) : orders.length === 0 ? (
-        <div className="card" style={{ padding: '40px 20px', textAlign: 'center', color: 'var(--text-tertiary)', fontSize: '0.9rem' }}>
-          {payoutFilter ? 'Bu filtreye uygun sipariş yok.' : 'Bu satıcıya ait sipariş bulunmuyor.'}
-        </div>
-      ) : (
-        <>
-          <div className="table-container animate-fadeIn" style={{ opacity: isFetching ? 0.7 : 1 }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Tarih</th>
-                  <th>Adet</th>
-                  <th>Ara Toplam</th>
-                  <th>Komisyon</th>
-                  <th>Kazanç</th>
-                  <th>Kargo Durumu</th>
-                  <th>Ödeme</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.map((o) => (
-                  <tr key={o.id}>
-                    <td style={{ fontWeight: 600 }}>#{o.display_id}</td>
-                    <td className="muted" style={{ fontSize: '0.82rem' }}>
-                      {new Date(o.created_at).toLocaleDateString('tr-TR')}
-                    </td>
-                    <td className="muted">{o.item_count}</td>
-                    <td className="nowrap">{formatMoney(o.subtotal, o.currency_code)}</td>
-                    <td className="nowrap">{formatMoney(o.commission_amount, o.currency_code)}</td>
-                    <td className="nowrap" style={{ fontWeight: 600 }}>{formatMoney(o.seller_earning, o.currency_code)}</td>
-                    <td>
-                      <Badge status={sellerOrderStage(o)} />
-                      {o.tracking_number && (
-                        <div style={{ fontSize: '0.75rem', marginTop: '4px', display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                          {o.carrier && <CarrierLogo code={o.carrier} height={14} />}
-                          <span className="muted">{o.tracking_number}</span>
-                          {o.tracking_url && (
-                            <a
-                              href={o.tracking_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{ display: 'block', color: 'var(--accent-primary)' }}
-                            >
-                              Kargom Nerede?
-                            </a>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                    <td><Badge status={payoutStatusBadge(o.payout_status)} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pagination offset={offset} limit={PAYOUT_LIMIT} count={data?.count ?? 0} onChange={setOffset} />
-        </>
-      )}
-    </Modal>
-  )
-}
-
-function SummaryCard({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
-  return (
-    <div
-      style={{
-        background: highlight ? 'var(--accent-primary-light, var(--bg-tertiary))' : 'var(--bg-secondary)',
-        border: highlight ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
-        borderRadius: 'var(--radius-md)',
-        padding: '14px 16px',
-      }}
-    >
-      <div className="muted" style={{ fontSize: '0.76rem' }}>{label}</div>
-      <div style={{ fontWeight: 700, fontSize: '1.05rem', marginTop: '4px', color: highlight ? 'var(--accent-primary)' : 'var(--text-primary)' }}>
-        {value}
-      </div>
-    </div>
   )
 }
 
@@ -697,21 +538,5 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <span style={{ fontSize: '0.8rem', fontWeight: 500, color: 'var(--text-secondary)' }}>{label}</span>
       {children}
     </label>
-  )
-}
-
-function EmptyState({ icon, title, description }: {
-  icon: React.ReactNode
-  title: string
-  description: string
-}) {
-  return (
-    <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '60px 20px', gap: '16px', textAlign: 'center' }}>
-      <div style={{ width: 64, height: 64, borderRadius: 'var(--radius-md)', background: 'var(--bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-        {icon}
-      </div>
-      <h3 style={{ fontSize: '1.1rem', fontWeight: 600 }}>{title}</h3>
-      <p style={{ color: 'var(--text-tertiary)', maxWidth: 400, fontSize: '0.9rem' }}>{description}</p>
-    </div>
   )
 }

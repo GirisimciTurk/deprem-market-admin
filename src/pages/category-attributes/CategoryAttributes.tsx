@@ -8,6 +8,7 @@ import { LoadingState, Spinner } from '../../components/ui/Spinner'
 import { EmptyState, ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
 import { api } from '../../lib/api'
+import { fetchAllCategories, type Category } from '../products/catalog'
 
 type AttrType = 'text' | 'number' | 'select' | 'multiselect' | 'boolean'
 
@@ -22,15 +23,6 @@ interface CategoryAttribute {
   required: boolean
   rank: number
 }
-interface AttrResponse { attributes: CategoryAttribute[]; count: number }
-
-interface Category {
-  id: string
-  name: string
-  parent_category_id?: string | null
-  parent_category?: { id: string; name: string } | null
-}
-interface CatResponse { product_categories: Category[]; count: number }
 
 const TYPE_LABEL: Record<AttrType, string> = {
   text: 'Metin',
@@ -50,31 +42,31 @@ export default function CategoryAttributes() {
 
   // Kategori listesi (tek seviye düz liste; ad yanında üst kategori gösterilir).
   const { data: catData } = useQuery({
-    queryKey: ['admin-categories-flat'],
-    queryFn: () =>
-      api.get<CatResponse>('/admin/product-categories', {
-        limit: 500,
-        fields: 'id,name,parent_category_id,parent_category.name',
-      }),
+    queryKey: ['admin-categories'],
+    queryFn: fetchAllCategories,
   })
-  const categories = catData?.product_categories ?? []
-  const catLabel = (c: Category) => (c.parent_category?.name ? `${c.parent_category.name} › ${c.name}` : c.name)
-
-  const sortedCats = useMemo(
-    () => [...categories].sort((a, b) => catLabel(a).localeCompare(catLabel(b), 'tr')),
-    [categories]
-  )
+  const sortedCats = useMemo(() => {
+    const categories = catData ?? []
+    const nameById = new Map(categories.map((c) => [c.id, c.name]))
+    const label = (c: Category) => {
+      const parent = c.parent_id ? nameById.get(c.parent_id) : undefined
+      return parent ? `${parent} › ${c.name}` : c.name
+    }
+    return categories
+      .map((c) => ({ id: c.id, label: label(c) }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'tr'))
+  }, [catData])
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['admin-category-attributes', categoryId],
-    queryFn: () => api.get<AttrResponse>('/admin/category-attributes', { category_id: categoryId }),
+    queryFn: () => api.get<CategoryAttribute[]>('/admin/v1/marketplace/category-attributes', { category_id: categoryId }),
     enabled: !!categoryId,
   })
-  const attributes = (data?.attributes ?? []).slice().sort((a, b) => a.rank - b.rank)
+  const attributes = (data ?? []).slice().sort((a, b) => a.rank - b.rank)
   const invalidate = () => qc.invalidateQueries({ queryKey: ['admin-category-attributes', categoryId] })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/category-attributes/${id}`),
+    mutationFn: (id: string) => api.delete(`/admin/v1/marketplace/category-attributes/${id}`),
     onSuccess: () => { notify('Özellik silindi.'); setToDelete(null); invalidate() },
     onError: (e: Error) => notify(e.message, 'error'),
   })
@@ -97,7 +89,7 @@ export default function CategoryAttributes() {
           <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
             <option value="">Kategori seçin…</option>
             {sortedCats.map((c) => (
-              <option key={c.id} value={c.id}>{catLabel(c)}</option>
+              <option key={c.id} value={c.id}>{c.label}</option>
             ))}
           </select>
         </div>
@@ -205,19 +197,17 @@ function AttributeModal({ categoryId, attribute, onClose, onSaved }: AttributeMo
 
   const mutation = useMutation({
     mutationFn: () => {
-      const options = needsOptions
-        ? optionsText.split('\n').map((s) => s.trim()).filter(Boolean)
-        : null
-      const body: Record<string, unknown> = {
+      // Seçim dışı tiplerde seçenekler sunucuda düşürülür; boş birim dizesi birimi temizler.
+      const body = {
         name: name.trim(),
         type,
-        options,
-        unit: type === 'number' ? unit.trim() || null : null,
+        ...(needsOptions ? { options: optionsText.split('\n').map((s) => s.trim()).filter(Boolean) } : {}),
+        unit: type === 'number' ? unit.trim() : '',
         required,
         rank: Number(rank) || 0,
       }
-      if (isEdit) return api.post(`/admin/category-attributes/${attribute!.id}`, body)
-      return api.post('/admin/category-attributes', { category_id: categoryId, ...body })
+      if (isEdit) return api.patch(`/admin/v1/marketplace/category-attributes/${attribute!.id}`, body)
+      return api.post('/admin/v1/marketplace/category-attributes', { category_id: categoryId, ...body })
     },
     onSuccess: () => { notify(isEdit ? 'Özellik güncellendi.' : 'Özellik eklendi.'); onSaved() },
     onError: (e: Error) => notify(e.message, 'error'),

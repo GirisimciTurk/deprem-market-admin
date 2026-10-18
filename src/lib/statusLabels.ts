@@ -49,6 +49,10 @@ const SELLER_REVIEW_STATUS: Record<string, StatusMeta> = {
   pending: { label: 'Onay Bekliyor', variant: 'warning' },
   approved: { label: 'Yayında', variant: 'success' },
   spam: { label: 'Spam', variant: 'danger' },
+  // gobit dtm satıcı değerlendirmesi: yayında / gizli / reddedildi (kesin).
+  published: { label: 'Yayında', variant: 'success' },
+  hidden: { label: 'Gizli', variant: 'warning' },
+  rejected: { label: 'Reddedildi', variant: 'danger' },
 }
 
 const RETURN_STATUS: Record<string, StatusMeta> = {
@@ -56,6 +60,36 @@ const RETURN_STATUS: Record<string, StatusMeta> = {
   received: { label: 'Teslim Alındı', variant: 'success' },
   partially_received: { label: 'Kısmi Teslim Alındı', variant: 'info' },
   canceled: { label: 'İptal', variant: 'danger' },
+  // gobit dtm satıcı iadesi
+  rejected: { label: 'Satıcı Reddetti', variant: 'danger' },
+  refunded: { label: 'Ücret İade Edildi', variant: 'success' },
+}
+
+// Ürün yorumu (gobit review modülü): gönderildi → onaylandı / reddedildi.
+const PRODUCT_REVIEW_STATUS: Record<string, StatusMeta> = {
+  submitted: { label: 'Onay Bekliyor', variant: 'warning' },
+  approved: { label: 'Yayında', variant: 'success' },
+  rejected: { label: 'Reddedildi', variant: 'danger' },
+}
+
+// Ürün sorusu (gobit dtm).
+const QUESTION_STATUS: Record<string, StatusMeta> = {
+  pending: { label: 'Yanıt Bekliyor', variant: 'warning' },
+  answered: { label: 'Yayında', variant: 'success' },
+  rejected: { label: 'Gizlendi', variant: 'danger' },
+}
+
+// Promosyon (gobit promotion modülü).
+const PROMOTION_STATUS: Record<string, StatusMeta> = {
+  active: { label: 'Aktif', variant: 'success' },
+  inactive: { label: 'Pasif', variant: 'neutral' },
+  draft: { label: 'Taslak', variant: 'warning' },
+}
+
+// Blog yazısı (gobit dtm).
+const POST_STATUS: Record<string, StatusMeta> = {
+  published: { label: 'Yayında', variant: 'success' },
+  draft: { label: 'Taslak', variant: 'warning' },
 }
 
 // Özel hizmet talebi durum makinesi (keşif → teklif → montaj).
@@ -96,6 +130,38 @@ const SERVICE_PAYOUT_STATUS: Record<string, StatusMeta> = {
   paid: { label: 'Bayiye Aktarıldı', variant: 'success' },
 }
 
+// Uzman kartına bırakılan talep: uzman okur ve kapatır, gönderen geri çeker.
+const EXPERT_REQUEST_STATUS: Record<string, StatusMeta> = {
+  new: { label: 'Yeni', variant: 'info' },
+  read: { label: 'Okundu', variant: 'warning' },
+  closed: { label: 'Kapandı', variant: 'neutral' },
+}
+
+// HavarTek ön alım / ön kiralama talebi.
+const HAVAR_REQUEST_STATUS: Record<string, StatusMeta> = {
+  pending: { label: 'Bekliyor', variant: 'warning' },
+  reviewed: { label: 'İncelendi', variant: 'info' },
+  contacted: { label: 'İletişime Geçildi', variant: 'success' },
+  closed: { label: 'Kapandı', variant: 'neutral' },
+}
+
+// Satıcı alt-siparişinin aşaması (gobit `stage`): müşterinin gördüğü 4 adım + iptal.
+const SUB_ORDER_STAGE: Record<string, StatusMeta> = {
+  received: { label: 'Sipariş Alındı', variant: 'neutral' },
+  preparing: { label: 'Hazırlanıyor', variant: 'warning' },
+  shipped: { label: 'Kargoya Verildi', variant: 'info' },
+  delivered: { label: 'Teslim Edildi', variant: 'success' },
+  canceled: { label: 'İptal', variant: 'danger' },
+}
+
+// Satıcı alt-siparişinin hakediş/ödeme durumu (gobit `payout_status`).
+const SELLER_PAYOUT_STATUS: Record<string, StatusMeta> = {
+  pending: { label: 'Hakediş Bekliyor', variant: 'warning' },
+  eligible: { label: 'Ödenebilir', variant: 'info' },
+  paying: { label: 'Aktarımda', variant: 'info' },
+  paid: { label: 'Ödendi', variant: 'success' },
+}
+
 function lookup(map: Record<string, StatusMeta>, key?: string): StatusMeta {
   if (!key) return { label: '-', variant: 'neutral' }
   return map[key] ?? { label: key, variant: 'neutral' }
@@ -106,11 +172,19 @@ export const paymentStatus = (s?: string) => lookup(PAYMENT_STATUS, s)
 export const fulfillmentStatus = (s?: string) => lookup(FULFILLMENT_STATUS, s)
 export const productStatus = (s?: string) => lookup(PRODUCT_STATUS, s)
 export const returnStatus = (s?: string) => lookup(RETURN_STATUS, s)
+export const productReviewStatus = (s?: string) => lookup(PRODUCT_REVIEW_STATUS, s)
+export const questionStatus = (s?: string) => lookup(QUESTION_STATUS, s)
+export const promotionStatus = (s?: string) => lookup(PROMOTION_STATUS, s)
+export const postStatus = (s?: string) => lookup(POST_STATUS, s)
 export const sellerReviewStatus = (s?: string) => lookup(SELLER_REVIEW_STATUS, s)
 export const serviceRequestStatus = (s?: string) => lookup(SERVICE_REQUEST_STATUS, s)
 export const servicePaymentStatus = (s?: string) => lookup(SERVICE_PAYMENT_STATUS, s)
 export const serviceOfferDecision = (s?: string) => lookup(SERVICE_OFFER_DECISION, s)
 export const servicePayoutStatus = (s?: string) => lookup(SERVICE_PAYOUT_STATUS, s)
+export const subOrderStage = (s?: string) => lookup(SUB_ORDER_STAGE, s)
+export const sellerPayoutStatus = (s?: string) => lookup(SELLER_PAYOUT_STATUS, s)
+export const expertRequestStatus = (s?: string) => lookup(EXPERT_REQUEST_STATUS, s)
+export const havarRequestStatus = (s?: string) => lookup(HAVAR_REQUEST_STATUS, s)
 
 /**
  * Satıcı alt-siparişinin 4 aşamalı takip aşaması — müşterinin gördüğüyle aynı dil.

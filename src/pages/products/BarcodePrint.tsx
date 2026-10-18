@@ -3,23 +3,31 @@ import JsBarcode from 'jsbarcode'
 import { Printer, AlertTriangle } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import { useToast } from '../../components/ui/toast-context'
-import type { Product, ProductVariant } from '../../lib/types'
 import { formatMoney } from '../../lib/format'
 
+/** Etiketlik varyant: satıcı ürünü varyantının (katalog.ts SellerVariant) alt kümesi. */
+interface LabelVariant {
+  id: string
+  title?: string
+  sku?: string | null
+  barcode?: string | null
+  /** Kuruş. */
+  price?: number | null
+}
+
 interface Props {
-  product: Product
+  product: { title: string; variants?: LabelVariant[] }
   onClose: () => void
 }
 
 /** Varyantın okutulabilir barkod değeri: önce gerçek barkod, yoksa SKU. */
-function barcodeValue(v: ProductVariant): string | null {
+function barcodeValue(v: LabelVariant): string | null {
   const raw = (v.barcode || v.sku || '').trim()
   return raw || null
 }
 
-function tryPrice(v: ProductVariant): number | undefined {
-  const p = v.prices?.find((x) => x.currency_code?.toLowerCase() === 'try')
-  return p?.amount ?? v.prices?.[0]?.amount
+function tryPrice(v: LabelVariant): number | undefined {
+  return typeof v.price === 'number' ? v.price : undefined
 }
 
 /**
@@ -50,7 +58,7 @@ const escapeHtml = (s: string) =>
 
 export default function BarcodePrint({ product, onClose }: Props) {
   const { notify } = useToast()
-  const variants = product.variants ?? []
+  const variants = useMemo(() => product.variants ?? [], [product.variants])
   const [variantId, setVariantId] = useState(variants[0]?.id ?? '')
   const [quantity, setQuantity] = useState(24)
 
@@ -72,7 +80,7 @@ export default function BarcodePrint({ product, onClose }: Props) {
       return
     }
 
-    const name = escapeHtml(product.title + (variant.title && variant.title !== 'Default variant' ? ` · ${variant.title}` : ''))
+    const name = escapeHtml(product.title + (variant.title && !['Default variant', 'Standart'].includes(variant.title) ? ` · ${variant.title}` : ''))
     const priceLabel = typeof price === 'number' ? escapeHtml(formatMoney(price)) : ''
     const label = `
       <div class="label">

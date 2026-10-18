@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { LogIn } from 'lucide-react'
 import { login, isAuthenticated } from '../../lib/auth'
 import { Spinner } from '../../components/ui/Spinner'
@@ -12,10 +12,6 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
-  // If already logged in, skip straight to the dashboard.
-  if (isAuthenticated()) {
-    navigate('/', { replace: true })
-  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -33,6 +29,11 @@ export default function Login() {
     } finally {
       setLoading(false)
     }
+  }
+
+  // Zaten giriş yapılmışsa doğrudan panele.
+  if (isAuthenticated()) {
+    return <Navigate to="/" replace />
   }
 
   return (

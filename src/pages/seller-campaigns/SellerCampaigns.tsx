@@ -7,8 +7,9 @@ import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
 import { formatMoney } from '../../lib/format'
 import type { StatusMeta } from '../../lib/statusLabels'
 
@@ -22,12 +23,19 @@ interface Campaign {
   starts_at: string | null
   ends_at: string | null
   variant_count: number
-  product_ids: { id: string; title: string }[] | null
+  products: { id: string; title: string }[] | null
+  ended_by: '' | 'seller' | 'operator' | 'expiry'
   created_at: string
   seller: { id: string; name: string; handle: string } | null
 }
 
 const LIMIT = 50
+
+const ENDED_BY: Record<string, string> = {
+  seller: 'Satıcı bitirdi',
+  operator: 'Yönetim bitirdi',
+  expiry: 'Süresi doldu',
+}
 
 function liveBadge(s: string): StatusMeta {
   if (s === 'active') return { label: 'Yürürlükte', variant: 'success' }
@@ -36,6 +44,7 @@ function liveBadge(s: string): StatusMeta {
   return { label: 'Bitti', variant: 'neutral' }
 }
 
+// Yüzde kampanyada değer tam yüzdedir; sabit indirimde birim başına KURUŞ.
 function discountLabel(c: Campaign): string {
   return c.discount_type === 'percentage'
     ? `%${c.discount_value}`
@@ -47,11 +56,12 @@ export default function SellerCampaigns() {
   const { notify } = useToast()
   const [status, setStatus] = useState('')
   const [offset, setOffset] = useState(0)
+  const [ending, setEnding] = useState<Campaign | null>(null)
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['seller-campaigns', status, offset],
     queryFn: () =>
-      api.get<{ campaigns: Campaign[]; count: number }>('/admin/seller-campaigns', {
+      api.get<Page<Campaign>>('/admin/v1/marketplace/seller-campaigns', {
         status: status || undefined,
         limit: LIMIT,
         offset,
@@ -60,15 +70,19 @@ export default function SellerCampaigns() {
   })
 
   const endM = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/seller-campaigns/${id}`),
+    mutationFn: (id: string) => api.delete<Campaign>(`/admin/v1/marketplace/seller-campaigns/${id}`),
     onSuccess: () => {
       notify('Kampanya bitirildi.')
+      setEnding(null)
       qc.invalidateQueries({ queryKey: ['seller-campaigns'] })
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      setEnding(null)
+      notify(e.message, 'error')
+    },
   })
 
-  const campaigns = data?.campaigns ?? []
+  const campaigns = data?.items ?? []
 
   return (
     <>
@@ -122,22 +136,28 @@ export default function SellerCampaigns() {
                         )}
                       </td>
                       <td className="nowrap" style={{ fontWeight: 600 }}>{discountLabel(c)}</td>
-                      <td className="nowrap" style={{ textAlign: 'right' }}>{c.variant_count}</td>
+                      <td className="nowrap" style={{ textAlign: 'right' }} title={(c.products ?? []).map((p) => p.title).join('\n')}>
+                        {c.variant_count}
+                        <div className="muted" style={{ fontSize: '0.72rem' }}>{(c.products ?? []).length} ürün</div>
+                      </td>
                       <td className="muted nowrap" style={{ fontSize: '0.8rem' }}>
                         {c.starts_at ? new Date(c.starts_at).toLocaleDateString('tr-TR') : 'Hemen'}
                         {' → '}
                         {c.ends_at ? new Date(c.ends_at).toLocaleDateString('tr-TR') : 'Süresiz'}
                       </td>
-                      <td><Badge status={liveBadge(c.live_status)} /></td>
+                      <td>
+                        <Badge status={liveBadge(c.live_status)} />
+                        {c.ended_by && (
+                          <div className="muted" style={{ fontSize: '0.72rem', marginTop: 4 }}>{ENDED_BY[c.ended_by]}</div>
+                        )}
+                      </td>
                       <td style={{ textAlign: 'right' }}>
                         {c.status !== 'ended' && (
                           <button
                             className="btn btn--icon btn--ghost"
                             title="Kampanyayı bitir (gözetim)"
                             disabled={endM.isPending}
-                            onClick={() => {
-                              if (window.confirm(`"${c.name}" kampanyasını bitir? Fiyatlar normale döner.`)) endM.mutate(c.id)
-                            }}
+                            onClick={() => setEnding(c)}
                           >
                             <Trash2 size={15} />
                           </button>
@@ -148,10 +168,22 @@ export default function SellerCampaigns() {
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>
+
+      {ending && (
+        <ConfirmDialog
+          title="Kampanyayı Bitir"
+          message={`"${ending.name}" kampanyası hemen bitirilecek; indirimli fiyatlar kaldırılır ve ürünler normal fiyatına döner.`}
+          confirmLabel="Kampanyayı Bitir"
+          danger
+          loading={endM.isPending}
+          onConfirm={() => endM.mutate(ending.id)}
+          onCancel={() => setEnding(null)}
+        />
+      )}
     </>
   )
 }

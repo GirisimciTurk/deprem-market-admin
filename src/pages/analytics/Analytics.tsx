@@ -49,7 +49,7 @@ export default function Analytics() {
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['analytics-overview', days],
-    queryFn: () => api.get<OverviewResponse>('/admin/analytics/overview', { days }),
+    queryFn: () => api.get<OverviewResponse>('/admin/v1/marketplace/analytics/overview', { days }),
     placeholderData: keepPreviousData,
   })
 
@@ -136,7 +136,7 @@ export default function Analytics() {
                     <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} allowDecimals={false} />
                     <Tooltip
                       contentStyle={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', borderRadius: 8, color: 'var(--text-primary)' }}
-                      formatter={(v: any, n: any) => [Number(v).toLocaleString('tr-TR'), n === 'views' ? 'Görüntüleme' : n === 'carts' ? 'Sepet' : 'Satış']}
+                      formatter={(v, n) => [Number(v).toLocaleString('tr-TR'), n === 'views' ? 'Görüntüleme' : n === 'carts' ? 'Sepet' : 'Satış']}
                     />
                     <Area type="monotone" dataKey="views" stroke="var(--accent-primary)" strokeWidth={2} fill="url(#aView)" />
                     <Area type="monotone" dataKey="carts" stroke="#f59e0b" strokeWidth={2} fillOpacity={0} />

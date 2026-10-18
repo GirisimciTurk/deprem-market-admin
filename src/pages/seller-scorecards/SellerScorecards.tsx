@@ -21,12 +21,12 @@ export default function SellerScorecards() {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['seller-scorecards', status],
     queryFn: () =>
-      api.get<{ scorecards: ScorecardComparisonRow[]; count: number }>('/admin/seller-scorecards', {
+      api.get<{ items: ScorecardComparisonRow[]; total: number }>('/admin/v1/marketplace/seller-scorecards', {
         status: status || undefined,
       }),
   })
 
-  const rows = data?.scorecards ?? []
+  const rows = data?.items ?? []
 
   return (
     <>

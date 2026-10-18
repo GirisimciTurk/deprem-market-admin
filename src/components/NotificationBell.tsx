@@ -1,30 +1,61 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, Store, PackagePlus, FileText, CheckCheck } from 'lucide-react'
+import {
+  Bell,
+  Store,
+  PackagePlus,
+  FileText,
+  CheckCheck,
+  Undo2,
+  Wallet,
+  Boxes,
+  Bookmark,
+  HardHat,
+  Plane,
+  Landmark,
+  Handshake,
+  BadgeCheck,
+  MessageSquareText,
+} from 'lucide-react'
 import { api } from '../lib/api'
 import './NotificationBell.css'
 
+// gobit operatör zili (GET /admin/v1/marketplace/notifications): en yeni önce,
+// okundu bilgisi hesap başınadır (bir iş arkadaşının zili okunmamış kalır).
 interface NotificationItem {
   id: string
-  type: string
+  kind: string
   title: string
-  body: string | null
-  link: string | null
-  read_at: string | null
+  detail?: string
+  /** Kaydın kimliği (sipariş, iade, talep …). */
+  ref: string
+  read_at?: string | null
   created_at: string
 }
 
-interface NotificationsResponse {
-  notifications: NotificationItem[]
-  count: number
-  unread: number
-}
+const LIMIT = 50
 
-const ICONS: Record<string, typeof Bell> = {
-  reseller_application: FileText,
-  seller_signup: Store,
-  product_approval: PackagePlus,
+// Bildirim türü → simge ve açılacak ekran.
+const KINDS: Record<string, { icon: typeof Bell; path: string }> = {
+  product_approval: { icon: PackagePlus, path: '/product-approvals' },
+  brand_request: { icon: Bookmark, path: '/brands' },
+  application_approved: { icon: Store, path: '/sellers' },
+  application_rejected: { icon: Store, path: '/sellers' },
+  seller_iban_changed: { icon: Landmark, path: '/sellers' },
+  return_opened: { icon: Undo2, path: '/returns' },
+  return_received: { icon: Undo2, path: '/returns' },
+  return_rejected: { icon: Undo2, path: '/returns' },
+  order_refunded: { icon: Undo2, path: '/orders' },
+  payout_failed: { icon: Wallet, path: '/sellers' },
+  payout_review: { icon: Wallet, path: '/sellers' },
+  stock_low: { icon: Boxes, path: '/inventory' },
+  service_requested: { icon: HardHat, path: '/service-requests' },
+  service_unassigned: { icon: HardHat, path: '/service-requests' },
+  havar_request: { icon: Plane, path: '/havar-requests' },
+  application_new: { icon: Handshake, path: '/resellers' },
+  expert_card: { icon: BadgeCheck, path: '/expert-cards' },
+  expert_request: { icon: MessageSquareText, path: '/expert-requests' },
 }
 
 function timeAgo(iso: string): string {
@@ -46,13 +77,16 @@ export default function NotificationBell() {
 
   const { data } = useQuery({
     queryKey: ['admin-notifications'],
-    queryFn: () => api.get<NotificationsResponse>('/admin/notifications', { limit: 15 }),
+    queryFn: () => api.get<NotificationItem[]>('/admin/v1/marketplace/notifications', { limit: LIMIT }),
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
   })
 
   const markRead = useMutation({
-    mutationFn: (id?: string) => api.post('/admin/notifications', id ? { id } : {}),
+    mutationFn: (id?: string) =>
+      id
+        ? api.post(`/admin/v1/marketplace/notifications/${id}/read`)
+        : api.post('/admin/v1/marketplace/notifications/read-all'),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-notifications'] }),
   })
 
@@ -65,13 +99,15 @@ export default function NotificationBell() {
     return () => document.removeEventListener('mousedown', onClick)
   }, [open])
 
-  const unread = data?.unread ?? 0
-  const items = data?.notifications ?? []
+  const items = data ?? []
+  // Sunucu sayı vermez: okunmamışlar son LIMIT kayıt içinden sayılır.
+  const unread = items.filter((n) => !n.read_at).length
 
   const onItemClick = (n: NotificationItem) => {
     if (!n.read_at) markRead.mutate(n.id)
     setOpen(false)
-    if (n.link) navigate(n.link)
+    const path = KINDS[n.kind]?.path
+    if (path) navigate(path)
   }
 
   return (
@@ -83,7 +119,7 @@ export default function NotificationBell() {
         onClick={() => setOpen((o) => !o)}
       >
         <Bell size={18} />
-        {unread > 0 && <span className="notif__badge">{unread > 99 ? '99+' : unread}</span>}
+        {unread > 0 && <span className="notif__badge">{unread >= LIMIT ? `${LIMIT}+` : unread}</span>}
       </button>
 
       {open && (
@@ -106,7 +142,7 @@ export default function NotificationBell() {
               <div className="notif__empty">Henüz bildirim yok.</div>
             ) : (
               items.map((n) => {
-                const Icon = ICONS[n.type] ?? Bell
+                const Icon = KINDS[n.kind]?.icon ?? FileText
                 return (
                   <button
                     key={n.id}
@@ -119,7 +155,7 @@ export default function NotificationBell() {
                     </span>
                     <span className="notif__text">
                       <span className="notif__title">{n.title}</span>
-                      {n.body && <span className="notif__body">{n.body}</span>}
+                      {n.detail && <span className="notif__body">{n.detail}</span>}
                       <span className="notif__time">{timeAgo(n.created_at)}</span>
                     </span>
                     {!n.read_at && <span className="notif__dot" />}

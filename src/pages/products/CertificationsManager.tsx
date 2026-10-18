@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ShieldCheck, Plus, X, FileText, Check } from 'lucide-react'
 import { api } from '../../lib/api'
+import { toReachableImageUrl } from '../../lib/image-url'
 import { useToast } from '../../components/ui/toast-context'
 import { Spinner } from '../../components/ui/Spinner'
 
@@ -11,10 +12,28 @@ type Cert = {
   verified: boolean
 }
 
+/** Pazaryerinin sertifika kaydı (katalog-API §7); etiket `title` alanındadır. */
+interface CertificationRow {
+  id: string
+  title: string
+  authority?: string | null
+  document_url?: string | null
+  verified: boolean
+  source?: 'seller' | 'operator'
+}
+
+const toCert = (c: CertificationRow): Cert => ({
+  label: c?.title || '',
+  authority: c?.authority || '',
+  document_url: c?.document_url || '',
+  verified: c?.verified === true,
+})
+
 /**
  * Ürün sertifikaları — admin yönetimi. Satıcı yalnız "beyan" girer (verified=false);
  * bir sertifikayı "Doğrulanmış" yapan TEK yetkili yol burasıdır. Kendi kendine yeterli:
- * /admin/products/:id/certifications GET/POST ile çalışır (ProductEdit save akışından bağımsız).
+ * GET/PUT /admin/v1/marketplace/products/:id/certifications ile çalışır (ProductEdit save
+ * akışından bağımsız). PUT listenin tamamını yazar: etiketi listede olmayan kayıt silinir.
  */
 export default function CertificationsManager({ productId }: { productId?: string }) {
   const { notify } = useToast()
@@ -29,17 +48,10 @@ export default function CertificationsManager({ productId }: { productId?: strin
     if (!productId) return
     let active = true
     api
-      .get<{ certifications: any[] }>(`/admin/products/${productId}/certifications`)
+      .get<CertificationRow[]>(`/admin/v1/marketplace/products/${productId}/certifications`)
       .then((r) => {
         if (!active) return
-        setCerts(
-          (r.certifications || []).map((c) => ({
-            label: c?.label || '',
-            authority: c?.authority || '',
-            document_url: c?.document_url || '',
-            verified: c?.verified === true,
-          }))
-        )
+        setCerts((r ?? []).map(toCert))
       })
       .catch(() => active && setCerts([]))
       .finally(() => active && setLoading(false))
@@ -66,21 +78,14 @@ export default function CertificationsManager({ productId }: { productId?: strin
           verified: c.verified,
         }))
         .filter((c) => c.label)
-      const r = await api.post<{ certifications: any[] }>(
-        `/admin/products/${productId}/certifications`,
+      const r = await api.put<CertificationRow[]>(
+        `/admin/v1/marketplace/products/${productId}/certifications`,
         { certifications: payload }
       )
-      setCerts(
-        (r.certifications || []).map((c) => ({
-          label: c?.label || '',
-          authority: c?.authority || '',
-          document_url: c?.document_url || '',
-          verified: c?.verified === true,
-        }))
-      )
+      setCerts((r ?? []).map(toCert))
       notify('Sertifikalar kaydedildi.', 'success')
-    } catch (e: any) {
-      notify(e?.message || 'Kaydedilemedi.', 'error')
+    } catch (e) {
+      notify((e as Error)?.message || 'Kaydedilemedi.', 'error')
     } finally {
       setSaving(false)
     }
@@ -139,7 +144,7 @@ export default function CertificationsManager({ productId }: { productId?: strin
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             {cert.document_url && (
               <a
-                href={cert.document_url}
+                href={toReachableImageUrl(cert.document_url.trim())}
                 target="_blank"
                 rel="noreferrer"
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.8rem' }}

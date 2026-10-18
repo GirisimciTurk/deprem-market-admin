@@ -7,8 +7,15 @@ import { Spinner } from '../../components/ui/Spinner'
 import { useToast } from '../../components/ui/toast-context'
 import Header from '../../components/layout/Header'
 import { api } from '../../lib/api'
-import { API_BASE, getToken } from '../../lib/auth'
 import { toMinor } from '../../lib/format'
+import {
+  createInventoryFor,
+  fetchStockLocations,
+  setStock,
+  uploadImages,
+  writeBasePrice,
+  type GobitProduct,
+} from './catalog'
 
 interface OptionDraft {
   title: string
@@ -84,46 +91,29 @@ export default function ProductCreate() {
 
   const combos = useMemo(() => (hasVariants ? buildCombos(options) : []), [hasVariants, options])
 
-  const { data: locationsData } = useQuery({
-    queryKey: ['stock-locations'],
-    queryFn: () => api.get<{ stock_locations: { id: string; name: string }[] }>('/admin/stock-locations'),
+  const { data: locations } = useQuery({
+    queryKey: ['catalog-stock-locations'],
+    queryFn: fetchStockLocations,
   })
-  const { data: channelsData } = useQuery({
-    queryKey: ['sales-channels'],
-    queryFn: () => api.get<{ sales_channels: { id: string; name: string }[] }>('/admin/sales-channels'),
-  })
-  const defaultLocationId = locationsData?.stock_locations?.[0]?.id
+  const defaultLocationId = locations?.[0]?.id
 
   const getDraft = (key: string): VariantValues => variantDrafts[key] ?? emptyVariant()
   const setDraft = (key: string, patch: Partial<VariantValues>) =>
     setVariantDrafts((d) => ({ ...d, [key]: { ...getDraft(key), ...patch } }))
 
-  // --- Görsel yükleme (ProductEdit ile aynı /admin/uploads akışı) ---
+  // --- Görsel yükleme (gobit POST /admin/v1/uploads, dosya başına bir istek) ---
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
     setIsUploading(true)
     try {
-      const token = getToken()
-      const formData = new FormData()
-      for (let i = 0; i < files.length; i++) formData.append('files', files[i])
-      const res = await fetch(`${API_BASE}/admin/uploads`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-      })
-      if (!res.ok) {
-        const errData = await res.json().catch(() => null)
-        throw new Error(errData?.message || `Yükleme başarısız (HTTP ${res.status})`)
-      }
-      const data = (await res.json()) as { files?: { url: string }[] }
-      const urls = (data.files ?? []).map((f) => f.url)
+      const urls = await uploadImages(files)
       if (urls.length) {
         setGallery((prev) => [...prev, ...urls])
         notify(`${urls.length} görsel yüklendi.`)
       }
-    } catch (err: any) {
-      notify(err.message || 'Görsel yüklenemedi.', 'error')
+    } catch (err) {
+      notify((err as Error).message || 'Görsel yüklenemedi.', 'error')
     } finally {
       setIsUploading(false)
       e.target.value = ''
@@ -151,6 +141,8 @@ export default function ProductCreate() {
     setOptions((o) => o.map((opt, i) => (i === idx ? { ...opt, values: opt.values.filter((x) => x !== val) } : opt)))
 
   // --- Oluşturma ---
+  // gobit ürünü varyantlarıyla birlikte açar; fiyat (fiyat seti) ve stok
+  // (envanter kalemi + seviye) her varyant için ayrıca yazılıp bağlanır.
   const createMutation = useMutation({
     mutationFn: async () => {
       if (!general.title.trim()) throw new Error('Ürün başlığı zorunludur.')
@@ -158,91 +150,57 @@ export default function ProductCreate() {
       const validOptions = options.filter((o) => o.title.trim() && o.values.length > 0)
       const multi = hasVariants && validOptions.length > 0
 
-      // Medusa, varyant başına en az bir option zorunlu kılar → tek-varyantta
-      // gizli "Default" seçeneği kullanılır.
-      let optionsPayload: { title: string; values: string[] }[]
-      let variantsPayload: any[]
-
-      if (multi) {
-        optionsPayload = validOptions.map((o) => ({ title: o.title.trim(), values: o.values }))
-        variantsPayload = combos.map((c) => {
-          const d = getDraft(c.key)
-          const price = parseFloat(d.price)
-          return {
-            title: c.label,
-            sku: d.sku.trim() || undefined,
-            barcode: d.barcode.trim() || undefined,
-            manage_inventory: d.manageInventory,
-            options: c.optionMap,
-            prices: Number.isNaN(price) ? [] : [{ amount: toMinor(price), currency_code: 'try' }],
-          }
-        })
-      } else {
-        const price = parseFloat(single.price)
-        optionsPayload = [{ title: 'Default', values: ['Default'] }]
-        variantsPayload = [
-          {
-            title: 'Standart',
-            sku: single.sku.trim() || undefined,
-            barcode: single.barcode.trim() || undefined,
-            manage_inventory: single.manageInventory,
-            options: { Default: 'Default' },
-            prices: Number.isNaN(price) ? [] : [{ amount: toMinor(price), currency_code: 'try' }],
-          },
-        ]
-      }
-
-      if (variantsPayload.every((v) => v.prices.length === 0)) {
+      // Stok takibi için envanter kalemi SKU ister; boş bırakılırsa üretilir.
+      const stamp = Date.now().toString(36).toUpperCase()
+      const rows: { title: string; draft: VariantValues; options?: Record<string, string> }[] = multi
+        ? combos.map((c) => ({ title: c.label, draft: getDraft(c.key), options: c.optionMap }))
+        : [{ title: 'Standart', draft: single }]
+      const prepared = rows.map((r, i) => ({
+        ...r,
+        sku: r.draft.sku.trim() || (r.draft.manageInventory ? `DT-ADM-${stamp}-${i + 1}` : ''),
+        price: parseFloat(r.draft.price),
+        stock: parseInt(r.draft.stock, 10),
+      }))
+      if (prepared.every((r) => Number.isNaN(r.price))) {
         throw new Error('En az bir varyant için fiyat girilmelidir.')
       }
 
-      const body: any = {
+      const created = await api.post<GobitProduct>('/admin/v1/products', {
         title: general.title.trim(),
         description: general.description.trim() || undefined,
         status: general.status,
         thumbnail: gallery[0] || undefined,
-        images: gallery.map((url) => ({ url })),
-        options: optionsPayload,
-        variants: variantsPayload,
-        sales_channels: (channelsData?.sales_channels ?? []).map((c) => ({ id: c.id })),
-      }
+        images: gallery.map((url, rank) => ({ url, rank })),
+        ...(multi ? { options: validOptions.map((o) => ({ title: o.title.trim(), values: o.values })) } : {}),
+        variants: prepared.map((r) => ({
+          title: r.title,
+          sku: r.sku || undefined,
+          barcode: r.draft.barcode.trim() || undefined,
+          manage_inventory: r.draft.manageInventory,
+          ...(r.options ? { options: r.options } : {}),
+        })),
+      })
 
-      const resp = await api.post<{ product: { id: string } }>('/admin/products', body)
-      const productId = resp.product.id
-
-      // Stok seviyelerini ayrıca işle (create envanter kalemini açar, miktarı açmaz).
-      const stockByTitle: Record<string, { stock: number; manage: boolean }> = {}
-      if (multi) {
-        for (const c of combos) {
-          const d = getDraft(c.key)
-          const n = parseInt(d.stock, 10)
-          if (d.manageInventory && !Number.isNaN(n)) stockByTitle[c.label] = { stock: n, manage: true }
-        }
-      } else {
-        const n = parseInt(single.stock, 10)
-        if (single.manageInventory && !Number.isNaN(n)) stockByTitle['Standart'] = { stock: n, manage: true }
-      }
-
-      if (defaultLocationId && Object.keys(stockByTitle).length > 0) {
-        const detail = await api.get<{ product: { variants: { title: string; inventory_items?: { inventory_item_id?: string }[] }[] } }>(
-          `/admin/products/${productId}`,
-          { fields: '*variants,*variants.inventory_items' }
-        )
-        for (const v of detail.product.variants ?? []) {
-          const target = stockByTitle[v.title]
-          const iid = v.inventory_items?.[0]?.inventory_item_id
-          if (target && iid) {
-            await api.post(`/admin/inventory-items/${iid}/location-levels`, {
-              location_id: defaultLocationId,
-              stocked_quantity: target.stock,
-            }).catch(() => {
-              /* envanter seviyesi zaten varsa veya hata olursa ürün yine de oluştu */
-            })
+      // Varyantları SKU, yoksa başlıkla eşle (gobit sırayı korur ama emin olalım).
+      const variants = created.variants ?? []
+      const failures: string[] = []
+      for (const [i, r] of prepared.entries()) {
+        const v = variants.find((x) => (r.sku ? x.sku === r.sku : x.title === r.title)) ?? variants[i]
+        if (!v) continue
+        try {
+          if (!Number.isNaN(r.price)) await writeBasePrice(v.id, null, toMinor(r.price))
+          if (r.draft.manageInventory && r.sku) {
+            const itemId = await createInventoryFor(v.id, r.sku, r.title)
+            if (defaultLocationId && !Number.isNaN(r.stock)) await setStock(itemId, defaultLocationId, r.stock)
           }
+        } catch {
+          failures.push(r.title)
         }
       }
-
-      return productId
+      if (failures.length) {
+        notify(`Ürün oluştu ama şu varyantların fiyatı/stoğu yazılamadı: ${failures.join(', ')}. Düzenleme ekranından tamamlayın.`, 'warning')
+      }
+      return created.id
     },
     onSuccess: (productId) => {
       notify('Ürün oluşturuldu. Detayları düzenleyebilirsiniz.')

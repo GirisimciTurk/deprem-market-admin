@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { toReachableImageUrl } from '../../lib/image-url'
+import ImageUploadButton from '../../components/ui/ImageUploadButton'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Tag, Search, Plus, Pencil, Trash2, Check } from 'lucide-react'
 import Header from '../../components/layout/Header'
@@ -11,7 +12,7 @@ import { EmptyState, ErrorState } from '../../components/ui/StateBox'
 import { Pagination } from '../../components/ui/Pagination'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
-import { api } from '../../lib/api'
+import { api, ApiError, type Page } from '../../lib/api'
 
 interface Brand {
   id: string
@@ -20,12 +21,6 @@ interface Brand {
   status: 'approved' | 'pending'
   logo?: string | null
   requested_by_seller_id?: string | null
-}
-interface ListResponse {
-  brands: Brand[]
-  count: number
-  offset: number
-  limit: number
 }
 
 const LIMIT = 50
@@ -49,22 +44,28 @@ export default function Brands() {
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['admin-brands', status, q, offset],
     queryFn: () =>
-      api.get<ListResponse>('/admin/brands', { status: status || undefined, q: q || undefined, limit: LIMIT, offset }),
+      api.get<Page<Brand>>('/admin/v1/marketplace/brands', { status: status || undefined, q: q || undefined, limit: LIMIT, offset }),
   })
-  const brands = data?.brands ?? []
-  const count = data?.count ?? 0
+  const brands = data?.items ?? []
+  const count = data?.total ?? 0
   const invalidate = () => qc.invalidateQueries({ queryKey: ['admin-brands'] })
 
   const approveMutation = useMutation({
-    mutationFn: (b: Brand) => api.post(`/admin/brands/${b.id}`, { status: 'approved' }),
+    mutationFn: (b: Brand) => api.patch(`/admin/v1/marketplace/brands/${b.id}`, { status: 'approved' }),
     onSuccess: () => { notify('Marka onaylandı.'); invalidate() },
     onError: (e: Error) => notify(e.message, 'error'),
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/brands/${id}`),
+    mutationFn: (id: string) => api.delete(`/admin/v1/marketplace/brands/${id}`),
     onSuccess: () => { notify('Marka silindi.'); setToDelete(null); invalidate() },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) =>
+      notify(
+        e instanceof ApiError && e.status === 409
+          ? 'Bu markayı kullanan ürünler var; önce o ürünlerin markasını değiştirin.'
+          : e.message,
+        'error'
+      ),
   })
 
   return (
@@ -155,7 +156,7 @@ export default function Brands() {
       {toDelete && (
         <ConfirmDialog
           title="Markayı sil"
-          message={`"${toDelete.name}" markasını silmek istediğinize emin misiniz? Bu markaya bağlı ürünlerin marka bilgisi boşalır.`}
+          message={`"${toDelete.name}" markasını silmek istediğinize emin misiniz? Bu markayı kullanan ürün varsa silme reddedilir.`}
           confirmLabel="Sil"
           danger
           onConfirm={() => deleteMutation.mutate(toDelete.id)}
@@ -182,11 +183,15 @@ function BrandModal({ brand, onClose, onSaved }: BrandModalProps) {
 
   const mutation = useMutation({
     mutationFn: () => {
-      const body: Record<string, unknown> = { name: name.trim(), logo: logo.trim() || null, status }
-      return isEdit ? api.post(`/admin/brands/${brand!.id}`, body) : api.post('/admin/brands', body)
+      // Boş logo dizesi mevcut logoyu temizler (null "değiştirme" demektir).
+      const body = { name: name.trim(), logo: logo.trim(), status }
+      return isEdit
+        ? api.patch(`/admin/v1/marketplace/brands/${brand!.id}`, body)
+        : api.post('/admin/v1/marketplace/brands', body)
     },
     onSuccess: () => { notify(isEdit ? 'Marka güncellendi.' : 'Marka eklendi.'); onSaved() },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) =>
+      notify(e instanceof ApiError && e.status === 409 ? 'Bu adla bir marka zaten var.' : e.message, 'error'),
   })
 
   const submit = () => {
@@ -212,8 +217,11 @@ function BrandModal({ brand, onClose, onSaved }: BrandModalProps) {
         <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. DepremTek" autoFocus />
       </div>
       <div className="field">
-        <label className="field__label">Logo URL (opsiyonel)</label>
-        <input type="url" value={logo} onChange={(e) => setLogo(e.target.value)} placeholder="https://… logo görseli" />
+        <label className="field__label">Logo (opsiyonel)</label>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input type="text" inputMode="url" value={logo} onChange={(e) => setLogo(e.target.value)} placeholder="https://… veya yükleyin" style={{ flex: 1 }} />
+          <ImageUploadButton onUploaded={setLogo} disabled={mutation.isPending} />
+        </div>
       </div>
       <div className="field">
         <label className="field__label">Durum</label>

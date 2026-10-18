@@ -1,21 +1,22 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
-import { MessageSquare, Check, AlertTriangle, Trash2 } from 'lucide-react'
+import { MessageSquare, Eye, EyeOff, Ban } from 'lucide-react'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
 import type { StatusMeta } from '../../lib/statusLabels'
 import type { SellerReviewRow } from './seller-detail-types'
 
 const REVIEW_LIMIT = 20
 
 function reviewBadge(status: string): StatusMeta {
-  if (status === 'approved') return { label: 'Onaylı', variant: 'success' }
-  if (status === 'spam') return { label: 'Spam', variant: 'danger' }
-  return { label: 'Beklemede', variant: 'warning' }
+  if (status === 'published') return { label: 'Yayında', variant: 'success' }
+  if (status === 'rejected') return { label: 'Reddedildi', variant: 'danger' }
+  return { label: 'Gizli', variant: 'warning' }
 }
 
 export function ReviewsTab({ sellerId }: { sellerId: string }) {
@@ -23,28 +24,32 @@ export function ReviewsTab({ sellerId }: { sellerId: string }) {
   const qc = useQueryClient()
   const [offset, setOffset] = useState(0)
   const [statusFilter, setStatusFilter] = useState('')
+  const [rejecting, setRejecting] = useState<SellerReviewRow | null>(null)
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['seller-reviews-detail', sellerId, statusFilter, offset],
-    queryFn: () => api.get<{ reviews: SellerReviewRow[]; count: number }>('/admin/seller-reviews', {
+    queryFn: () => api.get<Page<SellerReviewRow>>('/admin/v1/marketplace/reviews', {
       seller_id: sellerId, status: statusFilter || undefined, limit: REVIEW_LIMIT, offset,
     }),
     placeholderData: keepPreviousData,
   })
-  const reviews = data?.reviews ?? []
+  const reviews = data?.items ?? []
 
   const statusM = useMutation({
-    mutationFn: ({ rid, status }: { rid: string; status: string }) => api.post(`/admin/seller-reviews/${rid}`, { status }),
-    onSuccess: () => {
+    mutationFn: ({ rid, status }: { rid: string; status: SellerReviewRow['status'] }) =>
+      api.post(`/admin/v1/marketplace/reviews/${rid}/status`, { status }),
+    onSuccess: (_r, vars) => {
+      notify(vars.status === 'published' ? 'Değerlendirme yayına alındı.'
+        : vars.status === 'hidden' ? 'Değerlendirme gizlendi.' : 'Değerlendirme reddedildi.')
+      setRejecting(null)
       qc.invalidateQueries({ queryKey: ['seller-reviews-detail', sellerId] })
-      qc.invalidateQueries({ queryKey: ['seller-detail', sellerId] })
+      qc.invalidateQueries({ queryKey: ['seller-reviews'] })
+      qc.invalidateQueries({ queryKey: ['seller-performance', sellerId] })
     },
-    onError: (e: Error) => notify(e.message, 'error'),
-  })
-  const delM = useMutation({
-    mutationFn: (rid: string) => api.delete(`/admin/seller-reviews/${rid}`),
-    onSuccess: () => { notify('Değerlendirme silindi.'); qc.invalidateQueries({ queryKey: ['seller-reviews-detail', sellerId] }); qc.invalidateQueries({ queryKey: ['seller-detail', sellerId] }) },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      setRejecting(null)
+      notify(e.message, 'error')
+    },
   })
 
   return (
@@ -52,9 +57,9 @@ export function ReviewsTab({ sellerId }: { sellerId: string }) {
       <div style={{ marginBottom: '16px' }}>
         <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setOffset(0) }} style={{ width: 'auto', minWidth: 180 }}>
           <option value="">Tüm Durumlar</option>
-          <option value="pending">Onay Bekleyenler</option>
-          <option value="approved">Onaylananlar</option>
-          <option value="spam">Spam</option>
+          <option value="published">Yayında</option>
+          <option value="hidden">Gizli</option>
+          <option value="rejected">Reddedilenler</option>
         </select>
       </div>
 
@@ -73,29 +78,44 @@ export function ReviewsTab({ sellerId }: { sellerId: string }) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                        <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{r.customer_name}</span>
-                        <span style={{ color: 'var(--accent-warning)', fontSize: '0.85rem' }}>{'★'.repeat(r.rating)}<span className="muted">{'★'.repeat(5 - r.rating)}</span></span>
+                        <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{r.author_name || 'Müşteri'}</span>
+                        <span style={{ color: 'var(--accent-warning)', fontSize: '0.85rem' }}>{'★'.repeat(r.rating)}<span className="muted">{'★'.repeat(Math.max(0, 5 - r.rating))}</span></span>
                         <Badge status={reviewBadge(r.status)} />
                       </div>
-                      <div style={{ fontSize: '0.88rem', color: r.status === 'spam' ? 'var(--accent-danger)' : 'var(--text-primary)', textDecoration: r.status === 'spam' ? 'line-through' : 'none' }}>{r.comment}</div>
+                      <div style={{ fontSize: '0.88rem', color: r.status === 'rejected' ? 'var(--accent-danger)' : 'var(--text-primary)', textDecoration: r.status === 'rejected' ? 'line-through' : 'none' }}>{r.body}</div>
                       <div className="muted" style={{ fontSize: '0.74rem', marginTop: '6px' }}>{new Date(r.created_at).toLocaleDateString('tr-TR')}</div>
                     </div>
-                    <div className="row-actions">
-                      {r.status !== 'approved' && (
-                        <button className="btn btn--secondary btn--icon btn--sm" style={{ color: 'var(--accent-success)' }} title="Onayla" onClick={() => statusM.mutate({ rid: r.id, status: 'approved' })}><Check size={14} /></button>
-                      )}
-                      {r.status !== 'spam' && (
-                        <button className="btn btn--secondary btn--icon btn--sm" style={{ color: 'var(--accent-warning)' }} title="Spam" onClick={() => statusM.mutate({ rid: r.id, status: 'spam' })}><AlertTriangle size={14} /></button>
-                      )}
-                      <button className="btn btn--danger btn--icon btn--sm" title="Sil" onClick={() => { if (window.confirm('Bu değerlendirmeyi silmek istediğinize emin misiniz?')) delM.mutate(r.id) }}><Trash2 size={14} /></button>
-                    </div>
+                    {r.status !== 'rejected' && (
+                      <div className="row-actions">
+                        {r.status === 'hidden' ? (
+                          <button className="btn btn--secondary btn--icon btn--sm" style={{ color: 'var(--accent-success)' }} title="Yayına Al"
+                            disabled={statusM.isPending} onClick={() => statusM.mutate({ rid: r.id, status: 'published' })}><Eye size={14} /></button>
+                        ) : (
+                          <button className="btn btn--secondary btn--icon btn--sm" style={{ color: 'var(--accent-warning)' }} title="Gizle"
+                            disabled={statusM.isPending} onClick={() => statusM.mutate({ rid: r.id, status: 'hidden' })}><EyeOff size={14} /></button>
+                        )}
+                        <button className="btn btn--danger btn--icon btn--sm" title="Reddet (kalıcı)" onClick={() => setRejecting(r)}><Ban size={14} /></button>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
-            <Pagination offset={offset} limit={REVIEW_LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={REVIEW_LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
+
+      {rejecting && (
+        <ConfirmDialog
+          title="Değerlendirmeyi Reddet"
+          message="Değerlendirme vitrinden ve satıcı puanından çıkarılır. Kayıt delil olarak saklanır; reddetme kalıcıdır, geri alınamaz."
+          confirmLabel="Reddet"
+          danger
+          loading={statusM.isPending}
+          onConfirm={() => statusM.mutate({ rid: rejecting.id, status: 'rejected' })}
+          onCancel={() => setRejecting(null)}
+        />
+      )}
     </div>
   )
 }

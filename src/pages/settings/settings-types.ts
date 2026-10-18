@@ -25,10 +25,10 @@ export interface StoreDetails {
   address: string
 }
 
-export interface SettingsResponse {
-  settings: Array<{
-    id: string
-    key: string
-    value: any
-  }>
+/** One storefront setting (GET /admin/v1/marketplace/storefront-settings → array). */
+export interface StorefrontSetting {
+  key: string
+  value: unknown
+  public: boolean
+  updated_at: string
 }

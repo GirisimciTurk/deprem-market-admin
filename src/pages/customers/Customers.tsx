@@ -5,39 +5,37 @@ import Header from '../../components/layout/Header'
 import Pagination from '../../components/ui/Pagination'
 import { LoadingState } from '../../components/ui/Spinner'
 import { EmptyState, ErrorState } from '../../components/ui/StateBox'
+import TruncatedNote from '../../components/ui/TruncatedNote'
 import { useDebounce } from '../../lib/useDebounce'
 import { api } from '../../lib/api'
 import { formatDate } from '../../lib/format'
-import type { Customer } from '../../lib/types'
+import type { OperatorCustomer, ScanPage } from '../../lib/types'
 import CustomerDetail from './CustomerDetail'
 
 const LIMIT = 20
 
-interface CustomersResponse {
-  customers: Customer[]
-  count: number
-  offset: number
-  limit: number
-}
-
+// Müşteriler pazaryerinin operatör listesinden gelir (en yeni önce, misafir
+// kayıtlar dahil). Arama ad, e-posta veya telefonun bir parçasıyla yapılır;
+// en yeni 10.000 kaydı tarar, sınıra takılırsa `truncated` gelir.
 export default function Customers() {
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
+  const [selectedCustomer, setSelectedCustomer] = useState<OperatorCustomer | null>(null)
   const debouncedSearch = useDebounce(search)
+  const q = debouncedSearch.trim()
 
-  const { data, isLoading, isError, error, refetch, isFetching } = useQuery<CustomersResponse>({
-    queryKey: ['customers', offset, debouncedSearch],
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ['customers', offset, q],
     queryFn: () =>
-      api.get<CustomersResponse>('/admin/customers', {
+      api.get<ScanPage<OperatorCustomer>>('/admin/v1/marketplace/customers', {
         limit: LIMIT,
         offset,
-        q: debouncedSearch || undefined,
+        q: q || undefined,
       }),
     placeholderData: keepPreviousData,
   })
 
-  const customers = data?.customers ?? []
+  const customers = data?.items ?? []
 
   return (
     <>
@@ -50,7 +48,7 @@ export default function Customers() {
             <Search size={16} />
             <input
               type="text"
-              placeholder="Müşteri adı veya e-postası ile ara..."
+              placeholder="Müşteri adı, e-posta veya telefon ile ara..."
               className="header__search-input"
               style={{ width: '100%' }}
               value={search}
@@ -62,6 +60,8 @@ export default function Customers() {
           </div>
         </div>
 
+        <TruncatedNote show={data?.truncated} />
+
         {isLoading ? (
           <LoadingState label="Müşteriler yükleniyor..." />
         ) : isError ? (
@@ -70,7 +70,7 @@ export default function Customers() {
           <EmptyState
             icon={<Users size={26} />}
             title="Müşteri bulunamadı"
-            description={debouncedSearch ? 'Aramanıza uygun müşteri bulunmamaktadır.' : 'Kayıtlı müşteri bulunmamaktadır.'}
+            description={q ? 'Aramanıza uygun müşteri yok.' : 'Kayıtlı müşteri bulunmamaktadır.'}
           />
         ) : (
           <>
@@ -107,7 +107,7 @@ export default function Customers() {
                               fontSize: '0.85rem',
                             }}
                           >
-                            {(c.first_name?.[0] ?? c.email[0]).toUpperCase()}
+                            {(c.first_name?.[0] || c.email[0] || '?').toUpperCase()}
                           </div>
                           <div>
                             <div style={{ fontWeight: 500 }}>
@@ -115,6 +115,9 @@ export default function Customers() {
                                 ? `${c.first_name ?? ''} ${c.last_name ?? ''}`.trim()
                                 : 'İsimsiz Müşteri'}
                             </div>
+                            {!c.has_account && (
+                              <div className="muted" style={{ fontSize: '0.74rem' }}>Misafir</div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -146,7 +149,7 @@ export default function Customers() {
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>

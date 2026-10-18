@@ -6,35 +6,36 @@ import {
   Phone,
   Mail,
   MapPin,
-  Calendar,
   User,
   FileText,
   Store,
   Wand2,
   Wallet,
   ClipboardList,
+  Wrench,
+  Calendar,
 } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Modal from '../../components/ui/Modal'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
 import {
   serviceRequestStatus,
   servicePaymentStatus,
   serviceOfferDecision,
   servicePayoutStatus,
 } from '../../lib/statusLabels'
-import { formatLira, formatDate, formatDateShort } from '../../lib/format'
+import { formatMoney, formatDate, formatDateShort, toMajor, toMinor } from '../../lib/format'
 
 const LIMIT = 20
 
 // ───────────────────────── Tipler ─────────────────────────
-
-type ServiceKind = 'carbon_fiber' | 'panic_room' | 'descent' | 'capsule_bed' | 'gas_cutoff' | 'other'
+// Tüm tutarlar KURUŞ, komisyon oranı baz puan (1000 = %10).
 
 interface ServiceOfferItem {
   label: string
@@ -43,71 +44,99 @@ interface ServiceOfferItem {
   total?: number
 }
 
-interface ServiceRequest {
-  id: string
-  service_title?: string
-  service_kind: ServiceKind
-  requires_survey?: boolean
-  full_name: string
-  email: string
-  phone?: string
-  city?: string
-  district?: string
-  address?: string
-  details?: Record<string, unknown> | null
-  preferred_dates?: string[] | null
-  note?: string
-  assigned_seller_id?: string | null
-  product_id?: string | null
-  survey_scheduled_at?: string | null
-  survey_done_at?: string | null
-  survey_report?: string
-  offer_items?: ServiceOfferItem[] | null
-  offer_total?: number | null
-  offer_valid_until?: string | null
-  offer_sent_at?: string | null
-  offer_decision?: 'pending' | 'accepted' | 'rejected'
-  survey_fee?: number | null
-  deposit_amount?: number | null
-  balance_amount?: number | null
-  payment_status?: 'none' | 'survey_paid' | 'deposit_paid' | 'paid'
-  // ── Tahsilat / escrow / payout (D fazı). Tutarlar TAM LİRA (major). ──
-  paid_total?: number | null
-  payments?: ServicePayment[] | null
-  commission_rate?: number | null
-  commission_amount?: number | null
-  payout_amount?: number | null
-  payout_status?: 'pending' | 'eligible' | 'paid'
-  payout_trans_id?: string | null
-  paid_at?: string | null
-  install_scheduled_at?: string | null
-  install_done_at?: string | null
-  status: string
-  created_at?: string
-}
-
 type ServicePhase = 'survey' | 'deposit' | 'balance'
 
 interface ServicePayment {
   phase: ServicePhase
   amount: number
-  status: 'pending' | 'paid'
-  method?: 'paytr' | 'manual'
-  merchant_oid?: string | null
-  paid_at?: string
-  created_at?: string
+  method: 'manual'
+  status: 'paid'
+  reference?: string
+  paid_at: string
+}
+
+interface Installer {
+  kind: 'location' | 'expert'
+  id: string
+  name: string
+}
+
+/** gobit `ServiceJob`: hizmet talebi + iş akışı (keşif → teklif → montaj) + tahsilat/hakediş. */
+interface ServiceJob {
+  id: string
+  /** service = bir ürüne bağlı kurulum, discovery = ürünsüz keşif talebi. */
+  kind: string
+  product_id?: string
+  product_title?: string
+  /** Vitrinin hizmet formundan gelen başlık; boş = türden üretilir. */
+  service_title?: string
+  /** carbon_fiber | panic_room | descent | capsule_bed | gas_cutoff | other; boş olabilir. */
+  service_kind?: string
+  /** false = keşif gerekmiyor, teklif doğrudan verilebilir. */
+  requires_survey?: boolean
+  /** Açık adres (il/ilçe ayrı alanlarda). */
+  address?: string
+  /** Formun yapılandırılmış alanları (kat sayısı, m² …); değerler düz. */
+  details?: Record<string, unknown> | null
+  preferred_dates?: string[] | null
+  /** Atanan mağaza; boş = atanmadı. */
+  seller_id?: string
+  customer_name: string
+  customer_email?: string
+  customer_phone?: string
+  city?: string
+  district?: string
+  detail?: string
+  quote_price?: number | null
+  quote_note?: string
+  status: string
+  stage: string
+  rating?: number
+  rating_note?: string
+  created_at: string
+  updated_at: string
+  installer?: Installer
+  survey_scheduled_at: string | null
+  survey_done_at: string | null
+  survey_report: string
+  offer_items: ServiceOfferItem[] | null
+  offer_valid_until: string | null
+  offer_sent_at: string | null
+  offer_decision: 'pending' | 'accepted' | 'rejected'
+  install_scheduled_at: string | null
+  install_done_at: string | null
+  note: string
+  survey_fee: number | null
+  deposit_amount: number | null
+  balance_amount: number | null
+  payment_status: 'none' | 'survey_paid' | 'deposit_paid' | 'paid'
+  paid_total: number
+  payments: ServicePayment[] | null
+  commission_rate_bps: number | null
+  commission_amount: number | null
+  payout_amount: number | null
+  payout_status: 'pending' | 'eligible' | 'paid'
+  payout_id?: string
+  payout_paid_at?: string | null
+  payout_reference?: string
+  rejected_seller_ids?: string[]
 }
 
 interface AdminSeller {
   id: string
   name: string
-  status?: string
-  is_house?: boolean
+  status: string
+  is_house: boolean
 }
 
 // ───────────────────────── Sabitler ─────────────────────────
 
-const SERVICE_KIND_LABEL: Record<ServiceKind, string> = {
+const KIND_LABEL: Record<string, string> = {
+  service: 'Ürün Kurulum Hizmeti',
+  discovery: 'Keşif Talebi',
+}
+
+const SERVICE_KIND_LABEL: Record<string, string> = {
   carbon_fiber: 'Karbon Fiber Güçlendirme',
   panic_room: 'Panik Odası',
   descent: 'Yüksek Kat İniş Aparatı',
@@ -115,6 +144,13 @@ const SERVICE_KIND_LABEL: Record<ServiceKind, string> = {
   gas_cutoff: 'Gaz/Elektrik Kesici',
   other: 'Özel Hizmet',
 }
+
+const jobTitle = (r: ServiceJob) =>
+  r.service_title ||
+  (r.service_kind ? SERVICE_KIND_LABEL[r.service_kind] : '') ||
+  r.product_title ||
+  KIND_LABEL[r.kind] ||
+  'Özel Hizmet'
 
 const DETAIL_LABELS: Record<string, string> = {
   kat_sayisi: 'Kat Sayısı',
@@ -128,191 +164,162 @@ const DETAIL_LABELS: Record<string, string> = {
 const prettyKey = (key: string) =>
   DETAIL_LABELS[key] ?? key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
-const STATUS_VALUES = [
+const STAGE_VALUES = [
   'talep', 'kesif_planlandi', 'kesif_yapildi', 'teklif_gonderildi', 'onaylandi',
   'reddedildi', 'tedarik', 'teslim_edildi', 'montaj_planlandi', 'montaj_yapildi',
   'tamamlandi', 'iptal',
 ]
 const PAYMENT_VALUES = ['none', 'survey_paid', 'deposit_paid', 'paid']
 
+/** Kuruş → form alanı (₺ metni); null → boş. */
+const liraField = (v: number | null | undefined) => (v == null ? '' : String(toMajor(v)))
+/** Form alanı (₺ metni) → kuruş; boş → undefined (alan gönderilmez). */
+const toKurus = (s: string) => (s.trim() === '' ? undefined : toMinor(Number(s.replace(',', '.'))))
+
 // ───────────────────────── Sayfa ─────────────────────────
 
 export default function ServiceRequests() {
   const [offset, setOffset] = useState(0)
-  const [statusFilter, setStatusFilter] = useState('')
+  const [stageFilter, setStageFilter] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const qc = useQueryClient()
-  const { notify } = useToast()
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['admin-service-requests', offset, statusFilter],
+    queryKey: ['admin-service-requests', offset, stageFilter],
     queryFn: () =>
-      api.get<{ service_requests: ServiceRequest[]; count: number }>('/admin/service-requests', {
+      api.get<Page<ServiceJob>>('/admin/v1/marketplace/service-requests', {
         limit: LIMIT,
         offset,
-        status: statusFilter || undefined,
+        stage: stageFilter || undefined,
       }),
     placeholderData: keepPreviousData,
   })
 
   // Atama açılır listesi + id→ad eşlemesi için satıcılar.
   const { data: sellersData } = useQuery({
-    queryKey: ['admin-sellers-all'],
-    queryFn: () => api.get<{ sellers: AdminSeller[] }>('/admin/sellers', { limit: 100 }),
+    queryKey: ['sellers'],
+    queryFn: () => api.get<AdminSeller[]>('/admin/v1/marketplace/sellers'),
     staleTime: 5 * 60 * 1000,
   })
-  const sellers = useMemo(() => sellersData?.sellers ?? [], [sellersData])
+  const sellers = useMemo(() => sellersData ?? [], [sellersData])
   const sellerName = useMemo(() => {
     const m = new Map<string, string>()
     for (const s of sellers) m.set(s.id, s.name)
     return m
   }, [sellers])
 
-  const requests = data?.service_requests ?? []
-  const count = data?.count ?? 0
+  const requests = data?.items ?? []
+  const count = data?.total ?? 0
   const selected = requests.find((r) => r.id === selectedId) ?? null
 
-  const mutation = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown>; msg?: string }) =>
-      api.post(`/admin/service-requests/${id}`, body),
-    onSuccess: (_d, vars) => {
-      qc.invalidateQueries({ queryKey: ['admin-service-requests'] })
-      notify(vars.msg ?? 'Talep güncellendi.', 'success')
-    },
-    onError: (e: Error) => notify(e.message || 'İşlem başarısız.', 'error'),
-  })
-
-  // Escrow serbest bırakma / bayiye payout (ayrı uç; PayTR transfer veya manuel mod).
-  const payoutMutation = useMutation({
-    mutationFn: ({ id }: { id: string }) =>
-      api.post<{ message?: string }>(`/admin/service-requests/${id}/payout`, {}),
-    onSuccess: (d) => {
-      qc.invalidateQueries({ queryKey: ['admin-service-requests'] })
-      notify(d?.message ?? 'Bayi ödemesi işlendi.', 'success')
-    },
-    onError: (e: Error) => notify(e.message || 'Payout başarısız.', 'error'),
-  })
-
   return (
-    <div>
+    <>
       <Header
         title="Hizmet Talepleri"
-        subtitle="Tüm keşifli kurulum talepleri — bayi atama, durum ve ödeme yönetimi"
+        subtitle="Tüm keşifli kurulum talepleri — bayi atama, aşama ve ödeme yönetimi"
       />
 
-      <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
-        <select
-          className="input"
-          value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value)
-            setOffset(0)
-          }}
-          style={{ minWidth: 220 }}
-        >
-          <option value="">Tüm Durumlar</option>
-          {STATUS_VALUES.map((v) => (
-            <option key={v} value={v}>
-              {serviceRequestStatus(v).label}
-            </option>
-          ))}
-        </select>
+      <div style={{ padding: 24 }}>
+        <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
+          <select
+            value={stageFilter}
+            onChange={(e) => {
+              setStageFilter(e.target.value)
+              setOffset(0)
+            }}
+            style={{ width: 'auto', minWidth: 220 }}
+          >
+            <option value="">Tüm Aşamalar</option>
+            {STAGE_VALUES.map((v) => (
+              <option key={v} value={v}>
+                {serviceRequestStatus(v).label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {isLoading ? (
+          <LoadingState />
+        ) : isError ? (
+          <ErrorState message={(error as Error)?.message} onRetry={refetch} />
+        ) : requests.length === 0 ? (
+          <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)' }}>
+            <HardHat size={32} style={{ marginBottom: 8, opacity: 0.5 }} />
+            <p>{stageFilter ? 'Bu aşamada talep yok.' : 'Henüz hizmet talebi yok.'}</p>
+          </div>
+        ) : (
+          <>
+            <div className="table-container animate-fadeIn" style={{ opacity: isFetching ? 0.7 : 1 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Talep</th>
+                    <th>Hizmet</th>
+                    <th>Müşteri</th>
+                    <th>Konum</th>
+                    <th>Atanan Bayi</th>
+                    <th>Teklif</th>
+                    <th>Aşama</th>
+                    <th>Ödeme</th>
+                    <th>Tarih</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {requests.map((r) => (
+                    <tr key={r.id}>
+                      <td style={{ fontWeight: 600 }}>#{r.id.slice(-6).toUpperCase()}</td>
+                      <td style={{ fontSize: 13 }}>{jobTitle(r)}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{r.customer_name}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{r.customer_phone || r.customer_email}</div>
+                      </td>
+                      <td style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
+                        {[r.city, r.district].filter(Boolean).join(' / ') || '—'}
+                      </td>
+                      <td style={{ fontSize: 13 }}>
+                        {r.seller_id ? (
+                          sellerName.get(r.seller_id) ?? (
+                            <span style={{ color: 'var(--text-tertiary)' }}>#{r.seller_id.slice(-6)}</span>
+                          )
+                        ) : (
+                          <Badge status={{ variant: 'warning', label: 'Atanmadı' }} />
+                        )}
+                      </td>
+                      <td style={{ fontSize: 13 }} className="nowrap">
+                        {r.quote_price != null ? formatMoney(r.quote_price) : '—'}
+                      </td>
+                      <td><Badge status={serviceRequestStatus(r.stage)} /></td>
+                      <td><Badge status={servicePaymentStatus(r.payment_status)} /></td>
+                      <td style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{formatDateShort(r.created_at)}</td>
+                      <td>
+                        <button className="btn btn--ghost btn--sm" onClick={() => setSelectedId(r.id)} title="Detay & Yönet">
+                          <Eye size={16} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination offset={offset} limit={LIMIT} count={count} onChange={setOffset} />
+          </>
+        )}
       </div>
 
-      {isLoading ? (
-        <LoadingState />
-      ) : isError ? (
-        <ErrorState message={(error as Error)?.message} onRetry={refetch} />
-      ) : requests.length === 0 ? (
-        <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--text-tertiary)' }}>
-          <HardHat size={32} style={{ marginBottom: 8, opacity: 0.5 }} />
-          <p>{statusFilter ? 'Bu durumda talep yok.' : 'Henüz hizmet talebi yok.'}</p>
-        </div>
-      ) : (
-        <div className="card" style={{ overflow: 'hidden', opacity: isFetching ? 0.7 : 1 }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Talep</th>
-                <th>Hizmet</th>
-                <th>Müşteri</th>
-                <th>Konum</th>
-                <th>Atanan Bayi</th>
-                <th>Teklif</th>
-                <th>Durum</th>
-                <th>Ödeme</th>
-                <th>Tarih</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {requests.map((r) => (
-                <tr key={r.id}>
-                  <td style={{ fontWeight: 600 }}>#{r.id.slice(-6).toUpperCase()}</td>
-                  <td style={{ fontSize: 13 }}>{r.service_title || SERVICE_KIND_LABEL[r.service_kind]}</td>
-                  <td>
-                    <div style={{ fontWeight: 600 }}>{r.full_name}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{r.phone || r.email}</div>
-                  </td>
-                  <td style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
-                    {[r.city, r.district].filter(Boolean).join(' / ') || '—'}
-                  </td>
-                  <td style={{ fontSize: 13 }}>
-                    {r.assigned_seller_id ? (
-                      sellerName.get(r.assigned_seller_id) ?? (
-                        <span style={{ color: 'var(--text-tertiary)' }}>#{r.assigned_seller_id.slice(-6)}</span>
-                      )
-                    ) : (
-                      <Badge status={{ variant: 'warning', label: 'Atanmadı' }} />
-                    )}
-                  </td>
-                  <td style={{ fontSize: 13 }}>
-                    {r.offer_total != null ? formatLira(r.offer_total) : '—'}
-                  </td>
-                  <td><Badge status={serviceRequestStatus(r.status)} /></td>
-                  <td><Badge status={servicePaymentStatus(r.payment_status)} /></td>
-                  <td style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{formatDateShort(r.created_at)}</td>
-                  <td>
-                    <button className="btn btn--ghost btn--sm" onClick={() => setSelectedId(r.id)} title="Detay & Yönet">
-                      <Eye size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <Pagination offset={offset} limit={LIMIT} count={count} onChange={setOffset} />
-
-      {selected && (
+      {selectedId && (
         <RequestDetail
-          key={selected.id}
-          req={selected}
+          id={selectedId}
+          initial={selected}
           sellers={sellers}
           sellerName={sellerName}
-          busy={mutation.isPending || payoutMutation.isPending}
           onClose={() => setSelectedId(null)}
-          onAction={(body, msg) => mutation.mutate({ id: selected.id, body, msg })}
-          onPayout={() => payoutMutation.mutate({ id: selected.id })}
         />
       )}
-    </div>
+    </>
   )
 }
 
 // ───────────────────────── Detay & yönetim modalı ─────────────────────────
-
-interface DetailProps {
-  req: ServiceRequest
-  sellers: AdminSeller[]
-  sellerName: Map<string, string>
-  busy: boolean
-  onClose: () => void
-  onAction: (body: Record<string, unknown>, msg?: string) => void
-  onPayout: () => void
-}
 
 const PHASE_LABEL: Record<ServicePhase, string> = {
   survey: 'Keşif Ücreti',
@@ -325,373 +332,521 @@ const PHASE_FIELD: Record<ServicePhase, 'survey_fee' | 'deposit_amount' | 'balan
   balance: 'balance_amount',
 }
 
-function RequestDetail({ req, sellers, sellerName, busy, onClose, onAction, onPayout }: DetailProps) {
-  const [assignTo, setAssignTo] = useState(req.assigned_seller_id ?? '')
-  const [status, setStatus] = useState(req.status)
-  const [paymentStatus, setPaymentStatus] = useState<string>(req.payment_status ?? 'none')
-  const [surveyFee, setSurveyFee] = useState(req.survey_fee != null ? String(req.survey_fee) : '')
-  const [deposit, setDeposit] = useState(req.deposit_amount != null ? String(req.deposit_amount) : '')
-  const [balance, setBalance] = useState(req.balance_amount != null ? String(req.balance_amount) : '')
-  const [commissionRate, setCommissionRate] = useState(req.commission_rate != null ? String(req.commission_rate) : '')
-  const [note, setNote] = useState(req.note ?? '')
+interface DetailProps {
+  id: string
+  initial: ServiceJob | null
+  sellers: AdminSeller[]
+  sellerName: Map<string, string>
+  onClose: () => void
+}
 
-  const paidPhases = new Set((req.payments ?? []).filter((p) => p.status === 'paid').map((p) => p.phase))
+function RequestDetail({ id, initial, sellers, sellerName, onClose }: DetailProps) {
+  const { notify } = useToast()
+  const qc = useQueryClient()
+  const [confirmPayout, setConfirmPayout] = useState(false)
+  const [payoutRef, setPayoutRef] = useState('')
+
+  const { data: req, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['admin-service-request', id],
+    queryFn: () => api.get<ServiceJob>(`/admin/v1/marketplace/service-requests/${id}`),
+    initialData: initial ?? undefined,
+  })
+
+  function refresh(job?: ServiceJob) {
+    if (job) qc.setQueryData(['admin-service-request', id], job)
+    qc.invalidateQueries({ queryKey: ['admin-service-requests'] })
+    qc.invalidateQueries({ queryKey: ['admin-service-request', id] })
+  }
+  const onError = (e: Error) => notify(e.message || 'İşlem başarısız.', 'error')
+
+  const patchM = useMutation({
+    mutationFn: ({ body }: { body: Record<string, unknown>; msg: string }) =>
+      api.patch<ServiceJob>(`/admin/v1/marketplace/service-requests/${id}`, body),
+    onSuccess: (job, vars) => { refresh(job); notify(vars.msg) },
+    onError,
+  })
+
+  const assignM = useMutation({
+    mutationFn: (sellerId?: string) =>
+      api.post<{ assigned: boolean; service_request: ServiceJob }>(
+        `/admin/v1/marketplace/service-requests/${id}/assign`,
+        sellerId ? { seller_id: sellerId } : {},
+      ),
+    onSuccess: (r, sellerId) => {
+      refresh(r.service_request)
+      if (!r.assigned) notify('Uygun aktif bayi bulunamadı; talep atanmadı.', 'warning')
+      else notify(sellerId ? 'Talep seçilen bayiye atandı.' : 'Otomatik atama yapıldı (en az iş yükü olan bayi).')
+    },
+    onError,
+  })
+
+  const paymentM = useMutation({
+    mutationFn: ({ phase, reference }: { phase: ServicePhase; reference: string }) =>
+      api.post<ServiceJob>(`/admin/v1/marketplace/service-requests/${id}/payments`, {
+        phase,
+        ...(reference.trim() ? { reference: reference.trim() } : {}),
+      }),
+    onSuccess: (job, vars) => { refresh(job); notify(`${PHASE_LABEL[vars.phase]} tahsilatı kaydedildi.`) },
+    onError,
+  })
+
+  const payoutM = useMutation({
+    mutationFn: (reference: string) =>
+      api.post<{ message?: string; payout_amount?: number; service_request: ServiceJob }>(
+        `/admin/v1/marketplace/service-requests/${id}/payout`,
+        reference.trim() ? { reference: reference.trim() } : {},
+      ),
+    onSuccess: (d) => {
+      refresh(d.service_request)
+      setConfirmPayout(false)
+      notify(d.payout_amount != null ? `Bayiye aktarım kaydedildi (${formatMoney(d.payout_amount)}).` : 'Bayi ödemesi kaydedildi.')
+    },
+    onError: (e: Error) => { setConfirmPayout(false); onError(e) },
+  })
+
+  const busy = patchM.isPending || assignM.isPending || paymentM.isPending || payoutM.isPending
+
+  if (!req) {
+    return (
+      <Modal title="Hizmet Talebi" size="lg" onClose={onClose}>
+        {isLoading ? <LoadingState /> : isError ? <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} /> : null}
+      </Modal>
+    )
+  }
+
+  return (
+    <Modal title={`Talep #${req.id.slice(-6).toUpperCase()} · ${jobTitle(req)}`} size="lg" onClose={busy ? () => {} : onClose}>
+      <JobBody
+        key={req.updated_at}
+        req={req}
+        sellers={sellers}
+        sellerName={sellerName}
+        busy={busy}
+        onPatch={(body, msg) => patchM.mutate({ body, msg })}
+        onAssign={(sellerId) => assignM.mutate(sellerId)}
+        onPayment={(phase, reference) => paymentM.mutate({ phase, reference })}
+        onPayout={() => setConfirmPayout(true)}
+        payoutRef={payoutRef}
+        setPayoutRef={setPayoutRef}
+      />
+      {confirmPayout && (
+        <ConfirmDialog
+          title="Bayiye Aktarım"
+          message={`Bayiye net ${formatMoney(req.payout_amount ?? 0)} ödendi olarak kaydedilecek. Banka havalesini yaptıktan sonra onaylayın.`}
+          confirmLabel="Aktarımı Kaydet"
+          loading={payoutM.isPending}
+          onConfirm={() => payoutM.mutate(payoutRef)}
+          onCancel={() => setConfirmPayout(false)}
+        />
+      )}
+    </Modal>
+  )
+}
+
+interface JobBodyProps {
+  req: ServiceJob
+  sellers: AdminSeller[]
+  sellerName: Map<string, string>
+  busy: boolean
+  onPatch: (body: Record<string, unknown>, msg: string) => void
+  onAssign: (sellerId?: string) => void
+  onPayment: (phase: ServicePhase, reference: string) => void
+  onPayout: () => void
+  /** Havale referansı; onay penceresine kadar RequestDetail'de tutulur. */
+  payoutRef: string
+  setPayoutRef: (reference: string) => void
+}
+
+function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment, onPayout, payoutRef, setPayoutRef }: JobBodyProps) {
+  const { notify } = useToast()
+  const [assignTo, setAssignTo] = useState(req.seller_id ?? '')
+  const [stage, setStage] = useState(req.stage)
+  const [paymentStatus, setPaymentStatus] = useState<string>(req.payment_status ?? 'none')
+  const [surveyFee, setSurveyFee] = useState(liraField(req.survey_fee))
+  const [deposit, setDeposit] = useState(liraField(req.deposit_amount))
+  const [balance, setBalance] = useState(liraField(req.balance_amount))
+  const [commissionRate, setCommissionRate] = useState(req.commission_rate_bps != null ? String(req.commission_rate_bps / 100) : '')
+  const [note, setNote] = useState(req.note ?? '')
+  const [paymentRef, setPaymentRef] = useState('')
+
+  const paidPhases = new Set((req.payments ?? []).map((p) => p.phase))
   const configuredPhases = (['survey', 'deposit', 'balance'] as ServicePhase[]).filter(
     (p) => Number(req[PHASE_FIELD[p]] ?? 0) > 0
   )
-
+  const assignedName = req.seller_id ? sellerName.get(req.seller_id) ?? `#${req.seller_id.slice(-6)}` : null
+  const rejected = (req.rejected_seller_ids ?? []).map((sid) => sellerName.get(sid) ?? `#${sid.slice(-6)}`)
+  const payoutPaid = req.payout_status === 'paid'
   const details = (req.details && typeof req.details === 'object' ? req.details : {}) as Record<string, unknown>
   const detailEntries = Object.entries(details).filter(([, v]) => v != null && v !== '')
-  const assignedName = req.assigned_seller_id ? sellerName.get(req.assigned_seller_id) : null
+
+  function savePayments() {
+    const rate = commissionRate.trim() === '' ? undefined : Number(commissionRate.replace(',', '.'))
+    if (rate !== undefined && (!Number.isFinite(rate) || rate < 0 || rate > 100)) {
+      notify('Komisyon oranı 0 ile 100 arasında olmalıdır.', 'error')
+      return
+    }
+    const amounts = [surveyFee, deposit, balance].map((s) => toKurus(s))
+    if (amounts.some((a) => a !== undefined && (!Number.isFinite(a) || a < 0))) {
+      notify('Tutarlar geçerli ve sıfır ya da pozitif olmalıdır.', 'error')
+      return
+    }
+    onPatch(
+      {
+        payment_status: paymentStatus,
+        ...(amounts[0] !== undefined ? { survey_fee: amounts[0] } : {}),
+        ...(amounts[1] !== undefined ? { deposit_amount: amounts[1] } : {}),
+        ...(amounts[2] !== undefined ? { balance_amount: amounts[2] } : {}),
+        ...(rate !== undefined ? { commission_rate_bps: Math.round(rate * 100) } : {}),
+      },
+      'Ödeme bilgileri kaydedildi.'
+    )
+  }
 
   return (
-    <Modal
-      title={`Talep #${req.id.slice(-6).toUpperCase()} · ${req.service_title || SERVICE_KIND_LABEL[req.service_kind]}`}
-      size="lg"
-      onClose={onClose}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Durum rozetleri */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Badge status={serviceRequestStatus(req.status)} />
-          <Badge status={servicePaymentStatus(req.payment_status)} />
-          {req.offer_sent_at && <Badge status={serviceOfferDecision(req.offer_decision)} />}
-          {req.requires_survey === false && <Badge status={{ variant: 'neutral', label: 'Keşif Gerekmiyor' }} />}
-          <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{formatDate(req.created_at)}</span>
-        </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Durum rozetleri */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <Badge status={serviceRequestStatus(req.stage)} />
+        <Badge status={servicePaymentStatus(req.payment_status)} />
+        {req.offer_sent_at && <Badge status={serviceOfferDecision(req.offer_decision)} />}
+        {req.requires_survey === false && <Badge status={{ variant: 'neutral', label: 'Keşif Gerekmiyor' }} />}
+        <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{formatDate(req.created_at)}</span>
+      </div>
 
-        {/* Müşteri & saha */}
-        <div style={panel}>
-          <Row icon={<User size={15} />} label="Müşteri" value={req.full_name} />
-          <Row icon={<Phone size={15} />} label="Telefon" value={req.phone || '—'} />
-          <Row icon={<Mail size={15} />} label="E-posta" value={req.email} />
+      {/* Müşteri & saha */}
+      <div style={panel}>
+        <Row icon={<User size={15} />} label="Müşteri" value={req.customer_name} />
+        <Row icon={<Phone size={15} />} label="Telefon" value={req.customer_phone || '—'} />
+        <Row icon={<Mail size={15} />} label="E-posta" value={req.customer_email || '—'} />
+        <Row
+          icon={<MapPin size={15} />}
+          label="Adres"
+          value={
+            [[req.city, req.district].filter(Boolean).join(' / '), req.address].filter(Boolean).join(' — ') ||
+            'Belirtilmemiş'
+          }
+        />
+        {req.preferred_dates && req.preferred_dates.length > 0 && (
           <Row
-            icon={<MapPin size={15} />}
-            label="Adres"
-            value={
-              [[req.city, req.district].filter(Boolean).join(' / '), req.address].filter(Boolean).join(' — ') ||
-              'Belirtilmemiş'
-            }
+            icon={<Calendar size={15} />}
+            label="Tercih Edilen Keşif Tarihleri"
+            value={req.preferred_dates.map((d) => formatDateShort(d)).join(', ')}
           />
-          {req.preferred_dates && req.preferred_dates.length > 0 && (
-            <Row
-              icon={<Calendar size={15} />}
-              label="Tercih Edilen Keşif Tarihleri"
-              value={req.preferred_dates.map((d) => formatDateShort(d)).join(', ')}
-            />
+        )}
+      </div>
+
+      {detailEntries.length > 0 && (
+        <div>
+          <SectionTitle icon={<ClipboardList size={15} />}>Talep Bilgileri</SectionTitle>
+          <div style={panel}>
+            {detailEntries.map(([k, v]) => (
+              <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
+                <span style={{ color: 'var(--text-tertiary)' }}>{prettyKey(k)}</span>
+                <span style={{ fontWeight: 500, textAlign: 'right' }}>{String(v)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {req.detail && (
+        <div>
+          <SectionTitle icon={<ClipboardList size={15} />}>Talep Açıklaması</SectionTitle>
+          <div style={{ ...panel, whiteSpace: 'pre-wrap', fontSize: 13 }}>{req.detail}</div>
+        </div>
+      )}
+
+      {/* Keşif */}
+      {(req.survey_scheduled_at || req.survey_report) && (
+        <div>
+          <SectionTitle icon={<FileText size={15} />}>Keşif</SectionTitle>
+          <div style={{ ...panel, fontSize: 13 }}>
+            {req.survey_scheduled_at && <div>Randevu: <strong>{formatDate(req.survey_scheduled_at)}</strong>{req.survey_done_at ? ` · Yapıldı: ${formatDate(req.survey_done_at)}` : ''}</div>}
+            {req.survey_report && <div style={{ whiteSpace: 'pre-wrap' }}>{req.survey_report}</div>}
+          </div>
+        </div>
+      )}
+
+      {/* Teklif özeti (varsa) */}
+      {req.offer_sent_at && (
+        <div>
+          <SectionTitle icon={<FileText size={15} />}>Teklif</SectionTitle>
+          <div style={panel}>
+            {req.offer_items && req.offer_items.length > 0 && (
+              <table style={{ fontSize: 13 }}>
+                <thead>
+                  <tr>
+                    <th>Kalem</th>
+                    <th style={{ textAlign: 'right' }}>Adet</th>
+                    <th style={{ textAlign: 'right' }}>Birim</th>
+                    <th style={{ textAlign: 'right' }}>Tutar</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {req.offer_items.map((it, idx) => (
+                    <tr key={idx}>
+                      <td>{it.label}</td>
+                      <td style={{ textAlign: 'right' }}>{it.qty ?? '—'}</td>
+                      <td style={{ textAlign: 'right' }}>{it.unit_price != null ? formatMoney(it.unit_price) : '—'}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        {formatMoney(it.total ?? Math.round((Number(it.qty) || 0) * (Number(it.unit_price) || 0)))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, marginTop: 6 }}>
+              <span>Teklif Toplamı</span>
+              <span>{formatMoney(req.quote_price ?? 0)}</span>
+            </div>
+            {req.quote_note && <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{req.quote_note}</div>}
+            <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
+              Gönderildi: {formatDate(req.offer_sent_at)}
+              {req.offer_valid_until ? ` · Geçerlilik: ${formatDateShort(req.offer_valid_until)}` : ''}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Montaj */}
+      {(req.install_scheduled_at || req.install_done_at || req.installer) && (
+        <div style={{ fontSize: 13, color: 'var(--text-tertiary)', display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Wrench size={14} />
+          {req.installer && <>Uygulayıcı: <strong style={{ color: 'var(--text-primary)' }}>{req.installer.name}</strong> ({req.installer.kind === 'expert' ? 'uzman' : 'kurulum noktası'})</>}
+          {req.install_scheduled_at && <> · Montaj randevusu: <strong style={{ color: 'var(--text-primary)' }}>{formatDate(req.install_scheduled_at)}</strong></>}
+          {req.install_done_at && <> · Tamamlandı: <strong style={{ color: 'var(--text-primary)' }}>{formatDate(req.install_done_at)}</strong></>}
+        </div>
+      )}
+
+      {req.rating != null && (
+        <div style={{ fontSize: 13 }}>
+          Müşteri puanı: <strong style={{ color: 'var(--accent-warning)' }}>{'★'.repeat(req.rating)}</strong>
+          {req.rating_note ? <span style={{ color: 'var(--text-tertiary)' }}> — {req.rating_note}</span> : null}
+        </div>
+      )}
+
+      {/* ───────── ATAMA ───────── */}
+      <div>
+        <SectionTitle icon={<Store size={15} />}>Bayi Ataması</SectionTitle>
+        <div style={{ fontSize: 13, marginBottom: 8 }}>
+          Mevcut: {assignedName ? <strong>{assignedName}</strong> : <Badge status={{ variant: 'warning', label: 'Atanmadı' }} />}
+          {rejected.length > 0 && (
+            <span style={{ color: 'var(--text-tertiary)', marginLeft: 8 }}>· Reddeden bayiler: {rejected.join(', ')}</span>
           )}
         </div>
-
-        {/* Talep bilgileri */}
-        {detailEntries.length > 0 && (
-          <div>
-            <SectionTitle icon={<ClipboardList size={15} />}>Talep Bilgileri</SectionTitle>
-            <div style={panel}>
-              {detailEntries.map(([k, v]) => (
-                <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
-                  <span style={{ color: 'var(--text-tertiary)' }}>{prettyKey(k)}</span>
-                  <span style={{ fontWeight: 500, textAlign: 'right' }}>{String(v)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {req.note && (
-          <div style={{ fontSize: 13 }}>
-            <span style={{ color: 'var(--text-tertiary)' }}>Müşteri notu: </span>
-            <span style={{ whiteSpace: 'pre-wrap' }}>{req.note}</span>
-          </div>
-        )}
-
-        {/* Keşif raporu (varsa) */}
-        {req.survey_report && (
-          <div>
-            <SectionTitle icon={<FileText size={15} />}>Keşif Raporu</SectionTitle>
-            <div style={{ ...panel, whiteSpace: 'pre-wrap', fontSize: 13 }}>{req.survey_report}</div>
-          </div>
-        )}
-
-        {/* Teklif özeti (varsa) */}
-        {req.offer_sent_at && (
-          <div>
-            <SectionTitle icon={<FileText size={15} />}>Teklif</SectionTitle>
-            <div style={panel}>
-              {req.offer_items && req.offer_items.length > 0 && (
-                <table className="table" style={{ fontSize: 13 }}>
-                  <thead>
-                    <tr>
-                      <th>Kalem</th>
-                      <th style={{ textAlign: 'right' }}>Adet</th>
-                      <th style={{ textAlign: 'right' }}>Birim</th>
-                      <th style={{ textAlign: 'right' }}>Tutar</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {req.offer_items.map((it, idx) => (
-                      <tr key={idx}>
-                        <td>{it.label}</td>
-                        <td style={{ textAlign: 'right' }}>{it.qty ?? '—'}</td>
-                        <td style={{ textAlign: 'right' }}>{it.unit_price != null ? formatLira(it.unit_price) : '—'}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          {formatLira(it.total ?? (Number(it.qty) || 0) * (Number(it.unit_price) || 0))}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, marginTop: 6 }}>
-                <span>Teklif Toplamı</span>
-                <span>{formatLira(req.offer_total)}</span>
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
-                Gönderildi: {formatDate(req.offer_sent_at)}
-                {req.offer_valid_until ? ` · Geçerlilik: ${formatDateShort(req.offer_valid_until)}` : ''}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Montaj tarihleri (varsa) */}
-        {(req.install_scheduled_at || req.install_done_at) && (
-          <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
-            {req.install_scheduled_at && <>Montaj randevusu: <strong style={{ color: 'var(--text-primary)' }}>{formatDate(req.install_scheduled_at)}</strong></>}
-            {req.install_done_at && <> · Tamamlandı: <strong style={{ color: 'var(--text-primary)' }}>{formatDate(req.install_done_at)}</strong></>}
-          </div>
-        )}
-
-        {/* ───────── ATAMA ───────── */}
-        <div>
-          <SectionTitle icon={<Store size={15} />}>Bayi Ataması</SectionTitle>
-          <div style={{ fontSize: 13, marginBottom: 8 }}>
-            Mevcut: {assignedName ? <strong>{assignedName}</strong> : <Badge status={{ variant: 'warning', label: 'Atanmadı' }} />}
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <select className="input" value={assignTo} onChange={(e) => setAssignTo(e.target.value)} style={{ minWidth: 220 }}>
-              <option value="">Bayi seçin…</option>
-              {sellers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                  {s.is_house ? ' (House)' : ''}
-                  {s.status && s.status !== 'active' ? ` — ${s.status === 'suspended' ? 'askıda' : s.status}` : ''}
-                </option>
-              ))}
-            </select>
-            <button
-              className="btn btn--primary btn--sm"
-              disabled={busy || !assignTo || assignTo === req.assigned_seller_id}
-              onClick={() => onAction({ action: 'assign', seller_id: assignTo }, 'Talep seçilen bayiye atandı.')}
-            >
-              <Store size={15} /> Ata
-            </button>
-            <button
-              className="btn btn--ghost btn--sm"
-              disabled={busy}
-              onClick={() => onAction({ action: 'assign' }, 'Otomatik atama yapıldı (en uygun bayi).')}
-              title="En az iş yükü olan uygun aktif bayiye otomatik ata"
-            >
-              <Wand2 size={15} /> Otomatik Ata
-            </button>
-          </div>
-        </div>
-
-        {/* ───────── DURUM OVERRIDE ───────── */}
-        <div>
-          <SectionTitle icon={<ClipboardList size={15} />}>Durum (Yönetici Override)</SectionTitle>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select className="input" value={status} onChange={(e) => setStatus(e.target.value)} style={{ minWidth: 220 }}>
-              {STATUS_VALUES.map((v) => (
-                <option key={v} value={v}>
-                  {serviceRequestStatus(v).label}
-                </option>
-              ))}
-            </select>
-            <button
-              className="btn btn--primary btn--sm"
-              disabled={busy || status === req.status}
-              onClick={() => onAction({ status }, 'Durum güncellendi.')}
-            >
-              Durumu Güncelle
-            </button>
-          </div>
-        </div>
-
-        {/* ───────── ÖDEME ───────── */}
-        <div>
-          <SectionTitle icon={<Wallet size={15} />}>Ödeme Yönetimi (₺ · tam lira)</SectionTitle>
-          <div style={panel}>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <Field label="Ödeme Durumu">
-                <select className="input" value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value)}>
-                  {PAYMENT_VALUES.map((v) => (
-                    <option key={v} value={v}>
-                      {servicePaymentStatus(v).label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Keşif Ücreti">
-                <input className="input" type="number" min={0} value={surveyFee} onChange={(e) => setSurveyFee(e.target.value)} placeholder="0" style={{ width: 110 }} />
-              </Field>
-              <Field label="Kapora">
-                <input className="input" type="number" min={0} value={deposit} onChange={(e) => setDeposit(e.target.value)} placeholder="0" style={{ width: 110 }} />
-              </Field>
-              <Field label="Bakiye">
-                <input className="input" type="number" min={0} value={balance} onChange={(e) => setBalance(e.target.value)} placeholder="0" style={{ width: 110 }} />
-              </Field>
-              <Field label="Komisyon %">
-                <input className="input" type="number" min={0} max={100} value={commissionRate} onChange={(e) => setCommissionRate(e.target.value)} placeholder="10" style={{ width: 90 }} />
-              </Field>
-            </div>
-            <button
-              className="btn btn--primary btn--sm"
-              style={{ marginTop: 10 }}
-              disabled={busy}
-              onClick={() =>
-                onAction(
-                  {
-                    payment_status: paymentStatus,
-                    survey_fee: surveyFee === '' ? undefined : Number(surveyFee),
-                    deposit_amount: deposit === '' ? undefined : Number(deposit),
-                    balance_amount: balance === '' ? undefined : Number(balance),
-                    commission_rate: commissionRate === '' ? undefined : Number(commissionRate),
-                  },
-                  'Ödeme bilgileri kaydedildi.'
-                )
-              }
-            >
-              Ödeme Bilgilerini Kaydet
-            </button>
-
-            {/* Manuel tahsilat (havale/EFT veya PayTR dışı): fazı ödendi işaretle */}
-            {configuredPhases.length > 0 && (
-              <div style={{ marginTop: 14, borderTop: '1px solid var(--border-subtle, #2a2a2a)', paddingTop: 12 }}>
-                <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-                  Manuel Tahsilat Kaydı (havale/EFT ile gelen ödeme):
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {configuredPhases.map((phase) => {
-                    const paid = paidPhases.has(phase)
-                    return (
-                      <button
-                        key={phase}
-                        className="btn btn--ghost btn--sm"
-                        disabled={busy || paid}
-                        onClick={() =>
-                          onAction(
-                            { action: 'record_payment', phase },
-                            `${PHASE_LABEL[phase]} tahsilatı kaydedildi.`
-                          )
-                        }
-                      >
-                        {paid ? `${PHASE_LABEL[phase]} ✓` : `${PHASE_LABEL[phase]} Tahsil Edildi`}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Tahsilat dökümü */}
-            {req.payments && req.payments.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 6 }}>Tahsilat Dökümü</div>
-                <table className="table" style={{ fontSize: 12 }}>
-                  <tbody>
-                    {req.payments.map((p, i) => (
-                      <tr key={i}>
-                        <td>{PHASE_LABEL[p.phase] ?? p.phase}</td>
-                        <td style={{ textAlign: 'right' }}>{formatLira(p.amount)}</td>
-                        <td>{p.method === 'paytr' ? 'PayTR' : 'Manuel'}</td>
-                        <td>
-                          {p.status === 'paid' ? (
-                            <Badge status={{ variant: 'success', label: 'Ödendi' }} />
-                          ) : (
-                            <Badge status={{ variant: 'warning', label: 'Bekliyor' }} />
-                          )}
-                        </td>
-                        <td style={{ color: 'var(--text-tertiary)' }}>{p.paid_at ? formatDateShort(p.paid_at) : '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginTop: 6, fontWeight: 600 }}>
-                  <span style={{ color: 'var(--text-tertiary)' }}>Toplam Tahsil Edilen</span>
-                  <span>{formatLira(req.paid_total ?? 0)}</span>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* ───────── PAYOUT (BAYİYE AKTARIM) ───────── */}
-        <div>
-          <SectionTitle icon={<Wallet size={15} />}>Bayi Hakedişi / Payout</SectionTitle>
-          <div style={panel}>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Badge status={servicePayoutStatus(req.payout_status)} />
-              <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                Komisyon (%{req.commission_rate ?? 0}):{' '}
-                <strong style={{ color: 'var(--text-primary)' }}>{formatLira(req.commission_amount ?? 0)}</strong>
-              </span>
-              <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                Bayiye Net:{' '}
-                <strong style={{ color: 'var(--accent-primary)' }}>{formatLira(req.payout_amount ?? 0)}</strong>
-              </span>
-            </div>
-            {req.payout_trans_id && (
-              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
-                Transfer ref: {req.payout_trans_id}
-                {req.paid_at ? ` · ${formatDate(req.paid_at)}` : ''}
-              </div>
-            )}
-            <div style={{ marginTop: 10 }}>
-              {req.payout_status === 'paid' ? (
-                <span style={{ fontSize: 13, color: 'var(--success, #16a34a)', fontWeight: 600 }}>
-                  ✓ Bayiye ödeme aktarıldı.
-                </span>
-              ) : (
-                <button
-                  className="btn btn--primary btn--sm"
-                  disabled={busy || req.payout_status !== 'eligible'}
-                  onClick={onPayout}
-                  title={req.payout_status !== 'eligible' ? 'Tam ödeme + iş teslimi sonrası aktifleşir.' : ''}
-                >
-                  Bayiye Aktar (Payout)
-                </button>
-              )}
-              {req.payout_status === 'pending' && (
-                <span style={{ fontSize: 11, color: 'var(--text-tertiary)', marginLeft: 10 }}>
-                  Tam ödeme alınıp iş teslim edildiğinde hakediş açılır.
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* ───────── NOT ───────── */}
-        <div>
-          <SectionTitle icon={<FileText size={15} />}>Yönetici Notu</SectionTitle>
-          <textarea
-            className="input"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            rows={2}
-            placeholder="İç not (müşteriye gösterilmez)..."
-            style={{ width: '100%', resize: 'vertical' }}
-          />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select value={assignTo} onChange={(e) => setAssignTo(e.target.value)} style={{ width: 'auto', minWidth: 220 }} disabled={payoutPaid}>
+            <option value="">Bayi seçin…</option>
+            {sellers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+                {s.is_house ? ' (Ana Mağaza)' : ''}
+                {s.status !== 'active' ? ` — ${s.status === 'suspended' ? 'askıda' : 'beklemede'}` : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            className="btn btn--primary btn--sm"
+            disabled={busy || payoutPaid || !assignTo || assignTo === req.seller_id}
+            onClick={() => onAssign(assignTo)}
+          >
+            <Store size={15} /> Ata
+          </button>
           <button
             className="btn btn--ghost btn--sm"
-            style={{ marginTop: 8 }}
-            disabled={busy || note === (req.note ?? '')}
-            onClick={() => onAction({ note }, 'Not kaydedildi.')}
+            disabled={busy || payoutPaid}
+            onClick={() => onAssign()}
+            title="Talebi reddetmemiş, en az açık işi olan aktif bayiye (varsa kurulum noktası olanlara) otomatik ata"
           >
-            Notu Kaydet
+            <Wand2 size={15} /> Otomatik Ata
           </button>
         </div>
       </div>
-    </Modal>
+
+      {/* ───────── AŞAMA OVERRIDE ───────── */}
+      <div>
+        <SectionTitle icon={<ClipboardList size={15} />}>Aşama (Yönetici Override)</SectionTitle>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <select value={stage} onChange={(e) => setStage(e.target.value)} style={{ width: 'auto', minWidth: 220 }}>
+            {STAGE_VALUES.map((v) => (
+              <option key={v} value={v}>
+                {serviceRequestStatus(v).label}
+              </option>
+            ))}
+          </select>
+          <button
+            className="btn btn--primary btn--sm"
+            disabled={busy || stage === req.stage}
+            onClick={() => onPatch({ stage }, 'Aşama güncellendi.')}
+          >
+            Aşamayı Güncelle
+          </button>
+        </div>
+      </div>
+
+      {/* ───────── ÖDEME ───────── */}
+      <div>
+        <SectionTitle icon={<Wallet size={15} />}>Ödeme Yönetimi (₺)</SectionTitle>
+        <div style={panel}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <Field label="Ödeme Durumu">
+              <select value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value)} style={{ width: 'auto' }}>
+                {PAYMENT_VALUES.map((v) => (
+                  <option key={v} value={v}>
+                    {servicePaymentStatus(v).label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Keşif Ücreti">
+              <input type="text" inputMode="decimal" value={surveyFee} onChange={(e) => setSurveyFee(e.target.value)} placeholder="0" style={{ width: 110 }} />
+            </Field>
+            <Field label="Kapora">
+              <input type="text" inputMode="decimal" value={deposit} onChange={(e) => setDeposit(e.target.value)} placeholder="0" style={{ width: 110 }} />
+            </Field>
+            <Field label="Bakiye">
+              <input type="text" inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} placeholder="0" style={{ width: 110 }} />
+            </Field>
+            <Field label="Komisyon %">
+              <input type="text" inputMode="decimal" value={commissionRate} onChange={(e) => setCommissionRate(e.target.value)} placeholder="10" style={{ width: 90 }} />
+            </Field>
+          </div>
+          <button
+            className="btn btn--primary btn--sm"
+            style={{ marginTop: 10, alignSelf: 'flex-start' }}
+            disabled={busy}
+            onClick={savePayments}
+          >
+            Ödeme Bilgilerini Kaydet
+          </button>
+
+          {/* Manuel tahsilat (havale/EFT ya da yüz yüze): her faz bir kez kaydedilir */}
+          {configuredPhases.length > 0 && (
+            <div style={{ marginTop: 14, borderTop: '1px solid var(--border-primary)', paddingTop: 12 }}>
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+                Tahsilat Kaydı (havale/EFT veya yüz yüze alınan ödeme; her faz kendi tutarıyla bir kez kaydedilir):
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input type="text" value={paymentRef} onChange={(e) => setPaymentRef(e.target.value)} placeholder="Dekont / referans (isteğe bağlı)" style={{ width: 220 }} />
+                {configuredPhases.map((phase) => {
+                  const paid = paidPhases.has(phase)
+                  return (
+                    <button
+                      key={phase}
+                      className="btn btn--ghost btn--sm"
+                      disabled={busy || paid || payoutPaid}
+                      onClick={() => onPayment(phase, paymentRef)}
+                    >
+                      {paid ? `${PHASE_LABEL[phase]} ✓` : `${PHASE_LABEL[phase]} Tahsil Edildi (${formatMoney(req[PHASE_FIELD[phase]] ?? 0)})`}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Tahsilat dökümü */}
+          {req.payments && req.payments.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 6 }}>Tahsilat Dökümü</div>
+              <table style={{ fontSize: 12 }}>
+                <tbody>
+                  {req.payments.map((p, i) => (
+                    <tr key={i}>
+                      <td>{PHASE_LABEL[p.phase] ?? p.phase}</td>
+                      <td style={{ textAlign: 'right' }}>{formatMoney(p.amount)}</td>
+                      <td>Manuel{p.reference ? ` · ${p.reference}` : ''}</td>
+                      <td><Badge status={{ variant: 'success', label: 'Ödendi' }} /></td>
+                      <td style={{ color: 'var(--text-tertiary)' }}>{formatDateShort(p.paid_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginTop: 6, fontWeight: 600 }}>
+                <span style={{ color: 'var(--text-tertiary)' }}>Toplam Tahsil Edilen</span>
+                <span>{formatMoney(req.paid_total ?? 0)}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ───────── PAYOUT (BAYİYE AKTARIM) ───────── */}
+      <div>
+        <SectionTitle icon={<Wallet size={15} />}>Bayi Hakedişi / Aktarım</SectionTitle>
+        <div style={panel}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Badge status={servicePayoutStatus(req.payout_status)} />
+            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+              Komisyon (%{((req.commission_rate_bps ?? 0) / 100).toLocaleString('tr-TR')}):{' '}
+              <strong style={{ color: 'var(--text-primary)' }}>{req.commission_amount != null ? formatMoney(req.commission_amount) : '—'}</strong>
+            </span>
+            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+              Bayiye Net:{' '}
+              <strong style={{ color: 'var(--accent-primary)' }}>{req.payout_amount != null ? formatMoney(req.payout_amount) : '—'}</strong>
+            </span>
+          </div>
+          {payoutPaid && (
+            <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
+              {req.payout_reference ? `Transfer ref: ${req.payout_reference}` : 'Referans girilmedi'}
+              {req.payout_paid_at ? ` · ${formatDate(req.payout_paid_at)}` : ''}
+            </div>
+          )}
+          <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {payoutPaid ? (
+              <span style={{ fontSize: 13, color: 'var(--accent-success)', fontWeight: 600 }}>
+                ✓ Bayiye ödeme aktarıldı.
+              </span>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  value={payoutRef}
+                  onChange={(e) => setPayoutRef(e.target.value)}
+                  placeholder="Havale referansı (isteğe bağlı)"
+                  style={{ width: 220 }}
+                  disabled={req.payout_status !== 'eligible'}
+                />
+                <button
+                  className="btn btn--primary btn--sm"
+                  disabled={busy || req.payout_status !== 'eligible' || !req.seller_id}
+                  onClick={onPayout}
+                  title={req.payout_status !== 'eligible' ? 'Bakiye tahsil edilip montaj yapıldığında aktifleşir.' : ''}
+                >
+                  Bayiye Aktarıldı Olarak Kaydet
+                </button>
+              </>
+            )}
+            {req.payout_status === 'pending' && (
+              <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                Bakiye tahsil edilip montaj yapıldığında (veya iş tamamlandığında) hakediş açılır.
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ───────── NOT ───────── */}
+      <div>
+        <SectionTitle icon={<FileText size={15} />}>Yönetici Notu</SectionTitle>
+        <textarea
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          rows={2}
+          placeholder="İç not (müşteriye gösterilmez)..."
+          style={{ width: '100%', resize: 'vertical' }}
+        />
+        <button
+          className="btn btn--ghost btn--sm"
+          style={{ marginTop: 8 }}
+          disabled={busy || note === (req.note ?? '')}
+          onClick={() => onPatch({ note }, 'Not kaydedildi.')}
+        >
+          Notu Kaydet
+        </button>
+      </div>
+    </div>
   )
 }
 

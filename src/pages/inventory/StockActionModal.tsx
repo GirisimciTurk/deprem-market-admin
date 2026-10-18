@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ClipboardCheck, ArrowLeftRight } from 'lucide-react'
+import { ClipboardCheck, ArrowLeftRight, SlidersHorizontal } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import { Spinner } from '../../components/ui/Spinner'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
+import { postStockAdjustment } from '../products/catalog'
+import { useIdempotencyKey } from '../../lib/useIdempotencyKey'
 
 interface LevelInfo {
   location_id: string
@@ -29,7 +31,7 @@ interface Props {
   onClose: () => void
 }
 
-type Tab = 'count' | 'transfer'
+type Tab = 'count' | 'adjust' | 'transfer'
 
 export default function StockActionModal({ row, locations, onClose }: Props) {
   const { notify } = useToast()
@@ -39,6 +41,11 @@ export default function StockActionModal({ row, locations, onClose }: Props) {
   const firstLevelLoc = Object.keys(row.levels)[0] ?? locations[0]?.id ?? ''
   const [countLoc, setCountLoc] = useState(firstLevelLoc)
   const [counted, setCounted] = useState('')
+  const [countNote, setCountNote] = useState('')
+
+  const [adjustLoc, setAdjustLoc] = useState(firstLevelLoc)
+  const [delta, setDelta] = useState('')
+  const [adjustNote, setAdjustNote] = useState('')
 
   const [fromLoc, setFromLoc] = useState(firstLevelLoc)
   const [toLoc, setToLoc] = useState(locations.find((l) => l.id !== firstLevelLoc)?.id ?? '')
@@ -50,21 +57,29 @@ export default function StockActionModal({ row, locations, onClose }: Props) {
     (row.levels[fromLoc]?.stocked_quantity ?? 0) - (row.levels[fromLoc]?.reserved_quantity ?? 0)
 
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['inventory-products'] })
-    qc.invalidateQueries({ queryKey: ['products-dashboard'] })
+    qc.invalidateQueries({ queryKey: ['inventory-matrix'] })
+    qc.invalidateQueries({ queryKey: ['products'] })
     qc.invalidateQueries({ queryKey: ['stock-movements'] })
   }
 
+  // Sayım ve düzeltme pazaryerinin stock-adjustments ucuna gider: not ve işlemi
+  // yapan operatörün adı defter satırına eklenir. Tekrarlanan istek (çift tık,
+  // kopan yanıt) aynı anahtarla gider; gobit stoğu iki kez değiştirmez.
+  const adjustKey = useIdempotencyKey()
+
+  // Sayım: sayılan adet lokasyona mutlak yazılır (defterde "sayım").
   const countMutation = useMutation({
-    mutationFn: () =>
-      api.post('/admin/inventory-counts', {
-        inventory_item_id: row.inventoryItemId,
+    mutationFn: () => {
+      const body = {
+        inventory_item_id: row.inventoryItemId ?? '',
         location_id: countLoc,
         counted_quantity: parseInt(counted, 10),
-        reason: reason.trim() || undefined,
-      }),
-    onSuccess: (r: any) => {
-      const d = r?.delta ?? 0
+        ...(countNote.trim() ? { note: countNote.trim() } : {}),
+      }
+      return postStockAdjustment(body, adjustKey.optionsFor(body))
+    },
+    onSuccess: (r) => {
+      const d = r?.adjustment.delta ?? 0
       notify(
         d === 0
           ? 'Sayım kaydedildi: sistemle fark yok.'
@@ -74,29 +89,75 @@ export default function StockActionModal({ row, locations, onClose }: Props) {
       onClose()
     },
     onError: (e: Error) => notify(e.message, 'error'),
+    onSettled: (_d, e) => adjustKey.settle(e),
   })
 
+  // Düzeltme: adet fark kadar değişir (defterde "düzeltme"). Lokasyonda hiç stok
+  // kaydı yoksa gobit 409 verir; önce orada sayım yapılmalı.
+  const adjustMutation = useMutation({
+    mutationFn: () => {
+      const body = {
+        inventory_item_id: row.inventoryItemId ?? '',
+        location_id: adjustLoc,
+        delta: parseInt(delta, 10),
+        ...(adjustNote.trim() ? { note: adjustNote.trim() } : {}),
+      }
+      return postStockAdjustment(body, adjustKey.optionsFor(body))
+    },
+    onSuccess: (r) => {
+      const d = r?.adjustment.delta ?? 0
+      notify(`Stok düzeltildi: ${d > 0 ? '+' : ''}${d} adet.`)
+      invalidate()
+      onClose()
+    },
+    onError: (e: Error) =>
+      notify(
+        e instanceof ApiError && e.status === 409
+          ? 'Bu lokasyonda ürünün stok kaydı yok; önce "Sayım" ile adedi girin.'
+          : e.message,
+        'error'
+      ),
+    onSettled: (_d, e) => adjustKey.settle(e),
+  })
+
+  // Aynı transfer tekrarlanırsa (çift tık, kopan yanıt) aynı anahtar gider; gobit stoğu iki kez taşımaz.
+  const transferKey = useIdempotencyKey()
   const transferMutation = useMutation({
-    mutationFn: () =>
-      api.post('/admin/inventory-transfers', {
+    mutationFn: () => {
+      const body = {
         inventory_item_id: row.inventoryItemId,
         from_location_id: fromLoc,
         to_location_id: toLoc,
         quantity: parseInt(qty, 10),
         reason: reason.trim() || undefined,
-      }),
+      }
+      return api.post('/admin/v1/marketplace/inventory-transfers', body, transferKey.optionsFor(body))
+    },
     onSuccess: () => {
       notify('Transfer tamamlandı.')
       invalidate()
       onClose()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) =>
+      notify(
+        e instanceof ApiError && e.status === 409
+          ? 'Kaynak lokasyonda bu kadar satılabilir (rezerve olmayan) stok yok; liste yenilendi.'
+          : e.message,
+        'error'
+      ),
+    onSettled: (_d, e) => {
+      transferKey.settle(e)
+      if (e) invalidate()
+    },
   })
 
-  const busy = countMutation.isPending || transferMutation.isPending
+  const busy = countMutation.isPending || adjustMutation.isPending || transferMutation.isPending
   const labelStyle = { display: 'block', fontSize: '0.8rem', color: 'var(--text-tertiary)', marginBottom: 6 } as const
 
   const countValid = !Number.isNaN(parseInt(counted, 10)) && parseInt(counted, 10) >= 0
+  const deltaNum = parseInt(delta, 10)
+  const adjustValid = !Number.isNaN(deltaNum) && deltaNum !== 0 && !!row.levels[adjustLoc]
+  const adjustAfter = (row.levels[adjustLoc]?.stocked_quantity ?? 0) + (Number.isNaN(deltaNum) ? 0 : deltaNum)
   const transferQty = parseInt(qty, 10)
   const transferValid =
     locations.length >= 2 && fromLoc && toLoc && fromLoc !== toLoc && transferQty > 0 && transferQty <= fromAvail
@@ -116,6 +177,12 @@ export default function StockActionModal({ row, locations, onClose }: Props) {
           onClick={() => setTab('count')}
         >
           <ClipboardCheck size={14} /> Sayım
+        </button>
+        <button
+          className={`btn btn--sm ${tab === 'adjust' ? 'btn--primary' : 'btn--secondary'}`}
+          onClick={() => setTab('adjust')}
+        >
+          <SlidersHorizontal size={14} /> Düzeltme
         </button>
         <button
           className={`btn btn--sm ${tab === 'transfer' ? 'btn--primary' : 'btn--secondary'}`}
@@ -155,13 +222,57 @@ export default function StockActionModal({ row, locations, onClose }: Props) {
           </div>
           <div>
             <label style={labelStyle}>Not (opsiyonel)</label>
-            <input type="text" value={reason} onChange={(e) => setReason(e.target.value)}
-              placeholder="ör. dönem sonu sayımı" style={{ width: '100%' }} />
+            <input type="text" value={countNote} maxLength={500} onChange={(e) => setCountNote(e.target.value)}
+              placeholder="Örn. yıl sonu sayımı" style={{ width: '100%' }} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button className="btn btn--secondary" onClick={onClose}>Vazgeç</button>
             <button className="btn btn--primary" disabled={busy || !countValid} onClick={() => countMutation.mutate()}>
               {busy ? <Spinner size={14} /> : <ClipboardCheck size={15} />} Sayımı Kaydet
+            </button>
+          </div>
+        </div>
+      ) : tab === 'adjust' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {locations.length > 1 && (
+            <div>
+              <label style={labelStyle}>Lokasyon</label>
+              <select value={adjustLoc} onChange={(e) => setAdjustLoc(e.target.value)} style={{ width: '100%' }}>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>{l.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          {row.levels[adjustLoc] ? (
+            <div className="card" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
+              <span className="muted">Sistemdeki miktar</span>
+              <strong>{row.levels[adjustLoc].stocked_quantity} adet</strong>
+            </div>
+          ) : (
+            <div className="card muted" style={{ fontSize: '0.85rem' }}>
+              Bu lokasyonda stok kaydı yok; önce "Sayım" ile adedi girin.
+            </div>
+          )}
+          <div>
+            <label style={labelStyle}>Fark (artış için +, azalış için − adet)</label>
+            <input type="number" step={1} value={delta} onChange={(e) => setDelta(e.target.value)}
+              placeholder="-2" style={{ width: '100%' }} />
+            {adjustValid && (
+              <div className="muted" style={{ fontSize: '0.78rem', marginTop: 6 }}>
+                Sonraki miktar: <strong>{adjustAfter} adet</strong>
+              </div>
+            )}
+          </div>
+          <div>
+            <label style={labelStyle}>Not (opsiyonel)</label>
+            <input type="text" value={adjustNote} maxLength={500} onChange={(e) => setAdjustNote(e.target.value)}
+              placeholder="Örn. hasarlı ürün ayrıldı" style={{ width: '100%' }} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <button className="btn btn--secondary" onClick={onClose}>Vazgeç</button>
+            <button className="btn btn--primary" disabled={busy || !adjustValid} onClick={() => adjustMutation.mutate()}>
+              {busy ? <Spinner size={14} /> : <SlidersHorizontal size={15} />} Düzeltmeyi Kaydet
             </button>
           </div>
         </div>
@@ -198,7 +309,7 @@ export default function StockActionModal({ row, locations, onClose }: Props) {
               </div>
               <div>
                 <label style={labelStyle}>Not (opsiyonel)</label>
-                <input type="text" value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%' }} />
+                <input type="text" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} style={{ width: '100%' }} />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
                 <button className="btn btn--secondary" onClick={onClose}>Vazgeç</button>

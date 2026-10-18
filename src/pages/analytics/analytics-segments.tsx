@@ -20,6 +20,19 @@ interface Segment {
   samples: SegmentSample[]
 }
 interface SegmentsResponse { total_customers: number; segments: Segment[] }
+interface PushResult {
+  segment: SegmentKey
+  segment_label: string
+  audience: number
+  total: number
+  sent: number
+  /** Push servisi 404/410 dedi: abonelik silindi. */
+  gone: number
+  failed: number
+  /** Başka VAPID anahtarıyla alınmış ya da izinli olmayan servisteki abonelik. */
+  skipped: number
+  message?: string
+}
 
 const META: Record<SegmentKey, { icon: React.ReactNode; color: string }> = {
   champions: { icon: <Crown size={16} />, color: '#f59e0b' },
@@ -36,7 +49,7 @@ export default function AnalyticsSegments() {
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['analytics-segments'],
-    queryFn: () => api.get<SegmentsResponse>('/admin/analytics/segments'),
+    queryFn: () => api.get<SegmentsResponse>('/admin/v1/marketplace/analytics/segments'),
   })
 
   if (isLoading) return <LoadingState label="Segmentler hesaplanıyor..." />
@@ -49,7 +62,7 @@ export default function AnalyticsSegments() {
         <Users size={16} /> Müşteri Segmentleri (RFM)
       </h3>
       <p className="muted" style={{ fontSize: '0.78rem', marginBottom: 16 }}>
-        {data.total_customers.toLocaleString('tr-TR')} sipariş veren müşteri · gerçek geçmişe göre · push aboneliği olanlara hedefli kampanya gönderebilirsiniz.
+        {data.total_customers.toLocaleString('tr-TR')} sipariş veren müşteri · canlıya geçişten bu yana kaydedilen satın almalara göre · push aboneliği olanlara hedefli kampanya gönderebilirsiniz.
       </p>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
@@ -91,10 +104,19 @@ function PushModal({ segment, onClose, notify }: { segment: Segment; onClose: ()
   const [url, setUrl] = useState('/tr')
 
   const send = useMutation({
-    mutationFn: () => api.post<{ audience: number; total: number; sent: number; message?: string }>(
-      '/admin/analytics/segments/push', { segment: segment.key, title: title.trim(), body: body.trim(), url: url.trim() || undefined }),
+    mutationFn: () => api.post<PushResult>(
+      '/admin/v1/marketplace/analytics/segments/push', { segment: segment.key, title: title.trim(), body: body.trim(), url: url.trim() || undefined }),
     onSuccess: (r) => {
-      notify(r.sent > 0 ? `${r.sent} cihaza gönderildi (${r.audience} müşteri / ${r.total} abonelik).` : (r.message || 'Bu segmentte push aboneliği olan müşteri yok.'))
+      if (r.sent > 0) {
+        const extra = [
+          r.gone > 0 && `${r.gone} kapanmış abonelik silindi`,
+          r.failed > 0 && `${r.failed} cihaza ulaşılamadı`,
+          r.skipped > 0 && `${r.skipped} cihaz atlandı`,
+        ].filter(Boolean).join(', ')
+        notify(`${r.sent} cihaza gönderildi (${r.audience} müşteri / ${r.total} abonelik)${extra ? ` · ${extra}` : ''}.`)
+      } else {
+        notify(r.message || `Hiçbir cihaza gönderilemedi (${r.total} abonelik).`, r.message ? 'success' : 'error')
+      }
       onClose()
     },
     onError: (e: Error) => notify(e.message, 'error'),

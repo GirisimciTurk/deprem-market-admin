@@ -20,7 +20,8 @@ import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
 import { useDebounce } from '../../lib/useDebounce'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
+import { havarRequestStatus } from '../../lib/statusLabels'
 
 const LIMIT = 20
 
@@ -39,17 +40,12 @@ interface HavarRequest {
   note: string
   status: 'pending' | 'reviewed' | 'contacted' | 'closed'
   created_at: string
+  updated_at: string
 }
 
 const TYPE_LABEL: Record<string, string> = { purchase: 'Ön Alım', rental: 'Ön Kiralama' }
 const USAGE_LABEL: Record<string, string> = { cargo: 'Kargo', human: 'İnsan', both: 'Kargo + İnsan' }
 const BUYER_LABEL: Record<string, string> = { individual: 'Bireysel', family: 'Aile' }
-const STATUS_LABEL: Record<string, string> = {
-  pending: 'Bekliyor', reviewed: 'İncelendi', contacted: 'İletişime Geçildi', closed: 'Kapandı',
-}
-const STATUS_VARIANT: Record<string, 'warning' | 'info' | 'success' | 'neutral'> = {
-  pending: 'warning', reviewed: 'info', contacted: 'success', closed: 'neutral',
-}
 
 export default function HavarRequests() {
   const [offset, setOffset] = useState(0)
@@ -62,25 +58,24 @@ export default function HavarRequests() {
   const { notify } = useToast()
 
   const statusMut = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: HavarRequest['status'] }) =>
-      api.post(`/admin/havar-requests/${id}`, { status }),
-    onSuccess: (_d, vars) => {
+    // updated_at: talep siz okuduktan sonra değiştiyse sunucu 409 ile reddeder.
+    mutationFn: ({ req, status }: { req: HavarRequest; status: HavarRequest['status'] }) =>
+      api.post<HavarRequest>(`/admin/v1/marketplace/havar-requests/${req.id}/status`, { status, updated_at: req.updated_at }),
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['havar-requests'] })
       setSelected(null)
-      notify(
-        vars.status === 'reviewed'
-          ? 'Talep onaylandı, başvuru sahibine bilgilendirme e-postası gönderildi.'
-          : 'Talep durumu güncellendi.',
-        'success'
-      )
+      notify('Talep durumu güncellendi.', 'success')
     },
-    onError: (e: Error) => notify(e.message || 'İşlem başarısız.', 'error'),
+    onError: (e: Error) => {
+      qc.invalidateQueries({ queryKey: ['havar-requests'] })
+      notify(e.message || 'İşlem başarısız.', 'error')
+    },
   })
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['havar-requests', offset, debounced, typeFilter, statusFilter],
     queryFn: () =>
-      api.get<{ requests: HavarRequest[]; count: number }>('/admin/havar-requests', {
+      api.get<Page<HavarRequest>>('/admin/v1/marketplace/havar-requests', {
         limit: LIMIT,
         offset,
         q: debounced || undefined,
@@ -90,12 +85,14 @@ export default function HavarRequests() {
     placeholderData: keepPreviousData,
   })
 
-  const requests = data?.requests ?? []
-  const count = data?.count ?? 0
+  const requests = data?.items ?? []
+  const count = data?.total ?? 0
 
   return (
     <div>
       <Header title="HavarTek Talepleri" subtitle="Drone hava aracı ön alım ve ön kiralama talepleri" />
+
+      <div style={{ padding: '24px' }}>
 
       <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
@@ -155,7 +152,7 @@ export default function HavarRequests() {
                   <td style={{ fontSize: 13 }}>{USAGE_LABEL[r.usage]}{r.type === 'rental' && r.rental_duration ? ` · ${r.rental_duration}` : ''}</td>
                   <td>{r.quantity}</td>
                   <td>{r.want_door_mechanism ? <Badge status={{ variant: 'warning', label: 'Evet' }} /> : '—'}</td>
-                  <td><Badge status={{ variant: STATUS_VARIANT[r.status], label: STATUS_LABEL[r.status] }} /></td>
+                  <td><Badge status={havarRequestStatus(r.status)} /></td>
                   <td style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{new Date(r.created_at).toLocaleDateString('tr-TR')}</td>
                   <td>
                     <button className="btn btn--ghost btn--sm" onClick={() => setSelected(r)} title="Detay">
@@ -170,6 +167,7 @@ export default function HavarRequests() {
       )}
 
       <Pagination offset={offset} limit={LIMIT} count={count} onChange={setOffset} />
+      </div>
 
       {selected && (
         <Modal title={`HavarTek ${TYPE_LABEL[selected.type]} Talebi`} onClose={() => setSelected(null)} size="md">
@@ -192,23 +190,31 @@ export default function HavarRequests() {
             <Row icon={<Calendar size={15} />} label="Tarih" value={new Date(selected.created_at).toLocaleString('tr-TR')} />
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderTop: '1px solid var(--border-primary)', paddingTop: 14, marginTop: 4 }}>
-              <button
-                className="btn btn--primary btn--sm"
-                disabled={statusMut.isPending}
-                onClick={() => statusMut.mutate({ id: selected.id, status: 'reviewed' })}
-                title="Talebi onayla ve başvuru sahibine 'en yakın zamanda iletişime geçilecek' e-postası gönder"
-              >
-                ✓ Onayla & E-posta Gönder
-              </button>
-              <button className="btn btn--ghost btn--sm" disabled={statusMut.isPending}
-                onClick={() => statusMut.mutate({ id: selected.id, status: 'contacted' })}>
-                İletişime Geçildi
-              </button>
-              <button className="btn btn--ghost btn--sm" disabled={statusMut.isPending}
-                onClick={() => statusMut.mutate({ id: selected.id, status: 'closed' })}>
-                Kapat
-              </button>
+              <span style={{ alignSelf: 'center', marginRight: 'auto' }}>
+                <Badge status={havarRequestStatus(selected.status)} />
+              </span>
+              {selected.status !== 'reviewed' && (
+                <button className="btn btn--primary btn--sm" disabled={statusMut.isPending}
+                  onClick={() => statusMut.mutate({ req: selected, status: 'reviewed' })}>
+                  İncelendi
+                </button>
+              )}
+              {selected.status !== 'contacted' && (
+                <button className="btn btn--ghost btn--sm" disabled={statusMut.isPending}
+                  onClick={() => statusMut.mutate({ req: selected, status: 'contacted' })}>
+                  İletişime Geçildi
+                </button>
+              )}
+              {selected.status !== 'closed' && (
+                <button className="btn btn--ghost btn--sm" disabled={statusMut.isPending}
+                  onClick={() => statusMut.mutate({ req: selected, status: 'closed' })}>
+                  Kapat
+                </button>
+              )}
             </div>
+            <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+              Durum değişikliği başvuru sahibine e-posta göndermez; iletişimi telefon veya e-postayla siz kurun.
+            </p>
           </div>
         </Modal>
       )}

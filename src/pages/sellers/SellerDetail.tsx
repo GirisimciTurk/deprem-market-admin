@@ -17,13 +17,14 @@ import {
 } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
 import { api } from '../../lib/api'
-import { formatDate } from '../../lib/format'
 import type { StatusMeta } from '../../lib/statusLabels'
-import type { SellerStatus, SellerDetailResponse } from './seller-detail-types'
+import type { SellerScorecard, SellerAnalytics } from '../../lib/scorecard'
+import { bpsLabel, PERFORMANCE_DAYS, type SellerStatus, type SellerOverview, type SellerProduct, type SellerReturnRow, type Seller } from './seller-detail-types'
 import { OverviewTab } from './seller-overview-tab'
 import { PerformanceTab } from './seller-performance-tab'
 import { SettingsTab } from './seller-settings-tab'
@@ -56,21 +57,49 @@ export default function SellerDetail() {
   const { notify } = useToast()
   const qc = useQueryClient()
   const [tab, setTab] = useState<Tab>('overview')
+  const [confirmSuspend, setConfirmSuspend] = useState(false)
 
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['seller-detail', id],
-    queryFn: () => api.get<SellerDetailResponse>(`/admin/sellers/${id}`),
+    queryKey: ['seller-overview', id],
+    queryFn: () => api.get<SellerOverview>(`/admin/v1/marketplace/sellers/${id}/overview`),
+    enabled: !!id,
+  })
+  const { data: products } = useQuery({
+    queryKey: ['seller-products', id],
+    queryFn: () => api.get<SellerProduct[]>(`/admin/v1/marketplace/sellers/${id}/products`),
+    enabled: !!id,
+  })
+  const { data: returns } = useQuery({
+    queryKey: ['seller-returns', id],
+    queryFn: () => api.get<SellerReturnRow[]>(`/admin/v1/marketplace/sellers/${id}/returns`),
+    enabled: !!id,
+  })
+  // Başlıktaki puan karneden gelir; aynı sorgu "Karne & Analitik" sekmesinde de kullanılır.
+  const { data: perf } = useQuery({
+    queryKey: ['seller-performance', id, PERFORMANCE_DAYS],
+    queryFn: () =>
+      api.get<{ scorecard: SellerScorecard; analytics: SellerAnalytics }>(
+        `/admin/v1/marketplace/sellers/${id}/performance`, { days: PERFORMANCE_DAYS }),
     enabled: !!id,
   })
 
+  function refresh() {
+    qc.invalidateQueries({ queryKey: ['seller-overview', id] })
+    qc.invalidateQueries({ queryKey: ['sellers'] })
+    qc.invalidateQueries({ queryKey: ['seller-scorecards'] })
+  }
+
   const statusMutation = useMutation({
-    mutationFn: (status: SellerStatus) => api.post(`/admin/sellers/${id}`, { status }),
+    mutationFn: (status: SellerStatus) => api.post<Seller>(`/admin/v1/marketplace/sellers/${id}/status`, { status }),
     onSuccess: (_r, status) => {
       notify(status === 'active' ? 'Satıcı aktifleştirildi.' : status === 'suspended' ? 'Satıcı askıya alındı.' : 'Güncellendi.')
-      qc.invalidateQueries({ queryKey: ['seller-detail', id] })
-      qc.invalidateQueries({ queryKey: ['sellers'] })
+      setConfirmSuspend(false)
+      refresh()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      setConfirmSuspend(false)
+      notify(e.message, 'error')
+    },
   })
 
   if (isLoading) {
@@ -96,8 +125,9 @@ export default function SellerDetail() {
   }
 
   const s = data.seller
-  const cur = data.payout.currency_code
-  const rating = data.review_stats.rating_avg
+  const rating = perf?.scorecard.rating
+  const proposedCount = (products ?? []).filter((p) => p.status === 'proposed').length
+  const requestedReturns = (returns ?? []).filter((r) => r.status === 'requested').length
 
   return (
     <>
@@ -122,10 +152,11 @@ export default function SellerDetail() {
                 {s.name}
                 <Badge status={statusBadge(s.status)} />
                 {s.is_house && <Badge status={{ label: 'Ana Mağaza', variant: 'info' }} />}
+                {s.featured && <Badge status={{ label: 'Öne Çıkan', variant: 'warning' }} />}
               </div>
               <div className="muted" style={{ fontSize: '0.8rem' }}>
-                {rating != null ? <><Star size={11} style={{ fill: 'var(--accent-warning)', color: 'var(--accent-warning)', verticalAlign: 'middle' }} /> {rating.toFixed(1)} ({data.review_stats.rating_count}) · </> : ''}
-                Komisyon %{s.commission_rate} · Kayıt {formatDate(s.created_at)}
+                {rating && rating.count > 0 ? <><Star size={11} style={{ fill: 'var(--accent-warning)', color: 'var(--accent-warning)', verticalAlign: 'middle' }} /> {rating.avg.toFixed(1)} ({rating.count}) · </> : ''}
+                Komisyon {bpsLabel(s.commission_rate_bps)} · {data.account_count > 0 ? `${data.account_count} panel hesabı` : 'Panel hesabı yok'}
               </div>
             </div>
           </div>
@@ -137,7 +168,7 @@ export default function SellerDetail() {
             )}
             {s.status === 'active' && !s.is_house && (
               <button className="btn btn--secondary btn--sm" style={{ color: 'var(--accent-warning)' }}
-                onClick={() => { if (window.confirm('Satıcıyı askıya almak istediğinize emin misiniz? Satışları durur.')) statusMutation.mutate('suspended') }}
+                onClick={() => setConfirmSuspend(true)}
                 disabled={statusMutation.isPending}>
                 <Ban size={15} /> Askıya Al
               </button>
@@ -148,9 +179,8 @@ export default function SellerDetail() {
         {/* Tabs */}
         <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--border-primary)', marginBottom: '24px', flexWrap: 'wrap' }}>
           {TABS.map((t) => {
-            const badgeCount = t.id === 'reviews' ? data.review_stats.pending_count
-              : t.id === 'returns' ? data.return_stats.requested_count
-              : t.id === 'products' ? data.product_stats.proposed : 0
+            const badgeCount = t.id === 'returns' ? requestedReturns
+              : t.id === 'products' ? proposedCount : 0
             return (
               <button
                 key={t.id}
@@ -177,14 +207,26 @@ export default function SellerDetail() {
           })}
         </div>
 
-        {tab === 'overview' && <OverviewTab data={data} cur={cur} />}
+        {tab === 'overview' && <OverviewTab data={data} products={products ?? []} returns={returns ?? []} rating={rating} />}
         {tab === 'performance' && <PerformanceTab sellerId={id} />}
-        {tab === 'settings' && <SettingsTab seller={s} hasLogin={data.has_login} onSaved={() => { qc.invalidateQueries({ queryKey: ['seller-detail', id] }); qc.invalidateQueries({ queryKey: ['sellers'] }) }} />}
+        {tab === 'settings' && <SettingsTab key={s.id} seller={s} accountCount={data.account_count} onSaved={refresh} />}
         {tab === 'orders' && <OrdersTab sellerId={id} sellerName={s.name} />}
-        {tab === 'products' && <ProductsTab products={data.products} />}
+        {tab === 'products' && <ProductsTab products={products} />}
         {tab === 'reviews' && <ReviewsTab sellerId={id} />}
-        {tab === 'returns' && <ReturnsTab returns={data.recent_returns} />}
+        {tab === 'returns' && <ReturnsTab returns={returns} />}
       </div>
+
+      {confirmSuspend && (
+        <ConfirmDialog
+          title="Satıcıyı Askıya Al"
+          message={`"${s.name}" satıcısını askıya almak istediğinize emin misiniz? Satışları durur.`}
+          confirmLabel="Askıya Al"
+          danger
+          loading={statusMutation.isPending}
+          onConfirm={() => statusMutation.mutate('suspended')}
+          onCancel={() => setConfirmSuspend(false)}
+        />
+      )}
     </>
   )
 }

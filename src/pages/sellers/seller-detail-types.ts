@@ -1,111 +1,154 @@
-/** Satıcı detay ekranı (SellerDetail) ve sekmelerinin paylaştığı veri tipleri. */
+/** Satıcı ekranlarının (Sellers, SellerDetail ve sekmeleri) paylaştığı gobit veri tipleri.
+ *  Tutarlar kuruş, oranlar baz puandır (`*_bps`, 1000 = %10). */
+
+/** Karne & Analitik sekmesinin ve başlıktaki puanın varsayılan analitik penceresi (gün). */
+export const PERFORMANCE_DAYS = 30
 
 export type SellerStatus = 'pending' | 'active' | 'suspended'
 export type CarrierCode = 'yurtici' | 'mng' | 'ptt'
 
+/** GET /admin/v1/marketplace/sellers[/{id}] öğesi. */
 export interface Seller {
   id: string
   handle: string
   name: string
-  legal_name: string | null
-  email: string | null
-  phone: string | null
-  description: string | null
-  logo: string | null
+  legal_name: string
+  description: string
+  phone: string
+  email: string
   status: SellerStatus
-  commission_rate: number
-  tax_number: string | null
-  iban: string | null
-  account_holder: string | null
-  default_carrier: CarrierCode | null
+  commission_rate_bps: number
   is_house: boolean
-  is_featured?: boolean
-  rating_sum: number
-  rating_count: number
-  created_at: string
+  iban: string
+  account_holder: string
+  tax_number: string
+  tax_office: string
+  featured: boolean
+  review_count: number
+  logo: string
+  default_carrier: '' | CarrierCode
+  /** Kuruş; null = kargo ücretli, 0 = her zaman ücretsiz. */
+  free_shipping_threshold: number | null
 }
 
+/** Satıcının hakediş özeti (gobit `Earnings`), tüm iptal edilmemiş alt-siparişler üzerinden. */
+export interface Earnings {
+  currency_code: string
+  gross_sales: number
+  total_commission: number
+  total_returned: number
+  total_shipping: number
+  total_cargo_fee: number
+  total_earning: number
+  pending_balance: number
+  eligible_balance: number
+  paid_total: number
+  transferred_amount: number
+  debt: number
+  order_count: number
+}
+
+/** GET /admin/v1/marketplace/sellers/{id}/overview */
+export interface SellerOverview {
+  seller: Seller
+  account_count: number
+  product_count: number
+  orders: number
+  returns: number
+  earnings: Earnings
+}
+
+/** GET /admin/v1/marketplace/sellers/{id}/products öğesi (yalnız kullanılan alanlar). */
 export interface SellerProduct {
   id: string
   title: string
   handle: string
+  /** Moderasyon durumu: draft | proposed | published | rejected */
   status: string
   thumbnail: string | null
   created_at: string
 }
 
+/** GET /admin/v1/marketplace/sellers/{id}/returns öğesi. */
 export interface SellerReturnRow {
   id: string
-  display_id: string | null
-  customer_email: string | null
-  currency_code: string
-  status: 'requested' | 'received'
-  reason: string | null
-  returned_subtotal: number
-  returned_earning: number
+  return_id: string
+  order_id: string
+  seller_order_id: string
+  status: 'requested' | 'received' | 'rejected' | 'refunded' | 'canceled'
+  mixed: boolean
+  quantity: number
+  sold_for: number
+  commission_share: number
+  refunded_amount: number
+  reject_reason: string
   created_at: string
 }
 
-export interface SellerDetailResponse {
-  seller: Seller
-  has_login: boolean
-  product_stats: { total: number; published: number; proposed: number; rejected: number }
-  order_stats: {
-    count: number
-    fulfilled_count: number
-    pending_ship_count: number
-    gross: number
-    commission: number
-    earning_net: number
-  }
-  payout: {
-    currency_code: string
-    pending_balance: number
-    eligible_balance: number
-    paid_total: number
-    total_returned: number
-  }
-  return_stats: { count: number; requested_count: number; returned_subtotal: number }
-  review_stats: { rating_avg: number | null; rating_count: number; pending_count: number }
-  products: SellerProduct[]
-  recent_returns: SellerReturnRow[]
-}
-
+/** Satıcının alt-siparişi (gobit `SellerOrder`). */
 export interface SellerOrderRow {
   id: string
+  order_id: string
   display_id: number
   currency_code: string
   subtotal: number
   commission_amount: number
   seller_earning: number
+  cargo_fee: number
+  shipping_allocated: number
   item_count: number
+  returned_earning: number
+  /** Platformun satıcıya borcu (hakediş tutarı). */
+  due: number
   fulfillment_status: string
   payout_status: string
-  /** "Hazırlanıyor" damgası — fulfillment_status ile birlikte aşamayı verir
-   *  (bkz. lib/statusLabels.sellerOrderStage). */
-  preparing_at?: string | null
-  fulfilled_at?: string | null
-  carrier: string | null
-  tracking_number: string | null
-  tracking_url: string | null
-  created_at: string
+  stage: string
+  stage_label: string
+  hold_reason: string
+  eligible_at: string | null
+  paid_at: string | null
+  carrier: string
+  tracking_number: string
+  tracking_url: string
 }
 
-export interface PayoutSummary {
-  currency_code: string
-  total_earning: number
-  total_commission: number
-  total_returned?: number
-  pending_balance: number
-  eligible_balance: number
-  paid_total: number
+/** GET /admin/v1/marketplace/sellers/{id}/orders */
+export interface SellerOrdersPage {
+  items: SellerOrderRow[]
+  total: number
+  summary: Earnings
 }
 
+/** POST /admin/v1/marketplace/sellers/{id}/payouts yanıtı. */
+export interface PayRun {
+  paid_count: number
+  paid_amount: number
+  error_count: number
+  pending: unknown[] | null
+}
+
+/** GET /admin/v1/marketplace/reviews öğesi. */
 export interface SellerReviewRow {
   id: string
+  seller_id: string
+  order_id: string
+  author_name: string
   rating: number
-  comment: string
-  status: 'pending' | 'approved' | 'spam'
-  customer_name: string
+  body: string
+  status: 'published' | 'hidden' | 'rejected'
   created_at: string
+}
+
+/** POST /admin/v1/marketplace/sellers/{id}/users (e-posta ile davet) yanıtı. */
+export interface InviteResult {
+  seller_admin_id: string
+  created: boolean
+  invited: boolean
+  reset_link?: string
+}
+
+/** Baz puanı yüzde etiketine çevirir: 1250 → "%12,5". */
+export function bpsLabel(bps: number | null | undefined): string {
+  const v = (bps ?? 0) / 100
+  return `%${v.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}`
 }

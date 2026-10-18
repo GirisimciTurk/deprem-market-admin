@@ -6,19 +6,27 @@ import Modal from '../../components/ui/Modal'
 import Badge from '../../components/ui/Badge'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
+import Pagination from '../../components/ui/Pagination'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
 
 interface Contract {
   id: string
   title: string
   version: number
-  body: string | null
-  pdf_url: string | null
+  body: string
+  pdf_url: string
   is_active: boolean
   required: boolean
+  /** PATCH'te geri gönderilir (iyimser kilit). */
+  updated_at: string
   created_at: string
+  /** Bu sözleşmeyi (herhangi bir sürümünü) onaylayan satıcı sayısı. */
+  acceptance_count: number
 }
+
+const LIMIT = 50
 
 interface ContractForm {
   title: string
@@ -37,40 +45,58 @@ export default function SellerContracts() {
   const [editing, setEditing] = useState<Contract | null>(null)
   const [creating, setCreating] = useState(false)
   const [form, setForm] = useState<ContractForm>(EMPTY)
+  const [offset, setOffset] = useState(0)
+  const [deleting, setDeleting] = useState<Contract | null>(null)
 
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['seller-contracts'],
-    queryFn: () => api.get<{ contracts: Contract[]; count: number }>('/admin/seller-contracts'),
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['seller-contracts', offset],
+    queryFn: () => api.get<Page<Contract>>('/admin/v1/marketplace/contracts', { limit: LIMIT, offset }),
   })
-  const contracts = data?.contracts ?? []
+  const contracts = data?.items ?? []
 
   const save = useMutation({
     mutationFn: (payload: { id?: string; body: Record<string, unknown> }) =>
-      payload.id ? api.post(`/admin/seller-contracts/${payload.id}`, payload.body) : api.post('/admin/seller-contracts', payload.body),
+      payload.id
+        ? api.patch<Contract>(`/admin/v1/marketplace/contracts/${payload.id}`, payload.body)
+        : api.post<Contract>('/admin/v1/marketplace/contracts', payload.body),
     onSuccess: (_r, vars) => {
       notify(vars.id ? 'Sözleşme güncellendi.' : 'Sözleşme oluşturuldu.')
       qc.invalidateQueries({ queryKey: ['seller-contracts'] })
       close()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      notify(e.message, 'error')
+      qc.invalidateQueries({ queryKey: ['seller-contracts'] })
+    },
   })
 
   const toggle = useMutation({
-    mutationFn: (c: Contract) => api.post(`/admin/seller-contracts/${c.id}`, { is_active: !c.is_active }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['seller-contracts'] }),
-    onError: (e: Error) => notify(e.message, 'error'),
+    mutationFn: (c: Contract) =>
+      api.patch<Contract>(`/admin/v1/marketplace/contracts/${c.id}`, { is_active: !c.is_active, updated_at: c.updated_at }),
+    onSuccess: (c) => {
+      notify(c.is_active ? 'Sözleşme aktifleştirildi.' : 'Sözleşme pasifleştirildi.')
+      qc.invalidateQueries({ queryKey: ['seller-contracts'] })
+    },
+    onError: (e: Error) => {
+      notify(e.message, 'error')
+      qc.invalidateQueries({ queryKey: ['seller-contracts'] })
+    },
   })
 
   const del = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/seller-contracts/${id}`),
-    onSuccess: () => { notify('Sözleşme silindi.'); qc.invalidateQueries({ queryKey: ['seller-contracts'] }) },
-    onError: (e: Error) => notify(e.message, 'error'),
+    mutationFn: (id: string) => api.delete(`/admin/v1/marketplace/contracts/${id}`),
+    onSuccess: () => {
+      notify('Sözleşme silindi.')
+      setDeleting(null)
+      qc.invalidateQueries({ queryKey: ['seller-contracts'] })
+    },
+    onError: (e: Error) => { setDeleting(null); notify(e.message, 'error') },
   })
 
   function openCreate() { setEditing(null); setForm(EMPTY); setCreating(true) }
   function openEdit(c: Contract) {
     setCreating(false); setEditing(c)
-    setForm({ title: c.title, body: c.body ?? '', pdf_url: c.pdf_url ?? '', required: c.required, is_active: c.is_active, bump_version: false })
+    setForm({ title: c.title, body: c.body, pdf_url: c.pdf_url, required: c.required, is_active: c.is_active, bump_version: false })
   }
   function close() { setCreating(false); setEditing(null); setForm(EMPTY) }
 
@@ -79,12 +105,15 @@ export default function SellerContracts() {
     if (!form.body.trim() && !form.pdf_url.trim()) { notify('Metin (HTML) veya PDF bağlantısı girin.', 'error'); return }
     const body: Record<string, unknown> = {
       title: form.title.trim(),
-      body: form.body.trim() || null,
-      pdf_url: form.pdf_url.trim() || null,
+      body: form.body.trim(),
+      pdf_url: form.pdf_url.trim(),
       required: form.required,
       is_active: form.is_active,
     }
-    if (editing && form.bump_version) body.bump_version = true
+    if (editing) {
+      body.updated_at = editing.updated_at
+      if (form.bump_version) body.bump_version = true
+    }
     save.mutate({ id: editing?.id, body })
   }
 
@@ -104,7 +133,7 @@ export default function SellerContracts() {
         </div>
 
         {isLoading ? <LoadingState label="Sözleşmeler yükleniyor..." />
-          : isError ? <ErrorState onRetry={() => refetch()} />
+          : isError ? <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
           : contracts.length === 0 ? (
             <div className="card" style={{ padding: '60px 20px', textAlign: 'center' }}>
               <FileSignature size={28} style={{ opacity: 0.5, marginBottom: 12 }} />
@@ -112,9 +141,10 @@ export default function SellerContracts() {
               <p className="muted" style={{ fontSize: '0.88rem' }}>"Sözleşme Ekle" ile ilk satıcı sözleşmenizi oluşturun.</p>
             </div>
           ) : (
+            <>
             <div className="table-container animate-fadeIn">
               <table>
-                <thead><tr><th>Başlık</th><th>Sürüm</th><th>İçerik</th><th>Zorunlu</th><th>Durum</th><th style={{ textAlign: 'right' }}>İşlemler</th></tr></thead>
+                <thead><tr><th>Başlık</th><th>Sürüm</th><th>İçerik</th><th>Zorunlu</th><th style={{ textAlign: 'right' }}>Onaylayan</th><th>Durum</th><th style={{ textAlign: 'right' }}>İşlemler</th></tr></thead>
                 <tbody>
                   {contracts.map((c) => (
                     <tr key={c.id}>
@@ -122,14 +152,17 @@ export default function SellerContracts() {
                       <td className="muted">v{c.version}</td>
                       <td className="muted" style={{ fontSize: '0.82rem' }}>{c.pdf_url ? 'PDF' : 'HTML metin'}</td>
                       <td>{c.required ? <Badge status={{ label: 'Zorunlu', variant: 'warning' }} /> : <Badge status={{ label: 'Bilgi', variant: 'neutral' }} />}</td>
+                      <td className="nowrap" style={{ textAlign: 'right' }}>{c.acceptance_count}</td>
                       <td><Badge status={c.is_active ? { label: 'Aktif', variant: 'success' } : { label: 'Pasif', variant: 'neutral' }} /></td>
                       <td>
                         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                          <button className="btn btn--secondary btn--icon btn--sm" title={c.is_active ? 'Pasifleştir' : 'Aktifleştir'} onClick={() => toggle.mutate(c)}>
+                          <button className="btn btn--secondary btn--icon btn--sm" title={c.is_active ? 'Pasifleştir' : 'Aktifleştir'} disabled={toggle.isPending} onClick={() => toggle.mutate(c)}>
                             {c.is_active ? <EyeOff size={14} /> : <Eye size={14} />}
                           </button>
                           <button className="btn btn--secondary btn--icon btn--sm" title="Düzenle" onClick={() => openEdit(c)}><Pencil size={14} /></button>
-                          <button className="btn btn--danger btn--icon btn--sm" title="Sil" onClick={() => { if (window.confirm('Bu sözleşmeyi silmek istediğinize emin misiniz?')) del.mutate(c.id) }}><Trash2 size={14} /></button>
+                          {c.acceptance_count === 0 && (
+                            <button className="btn btn--danger btn--icon btn--sm" title="Sil" onClick={() => setDeleting(c)}><Trash2 size={14} /></button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -137,8 +170,25 @@ export default function SellerContracts() {
                 </tbody>
               </table>
             </div>
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
+            <p className="muted" style={{ fontSize: '0.78rem', marginTop: 10 }}>
+              En az bir satıcının onayladığı sözleşme silinemez (onay kayıtları hukuki delildir); kullanımdan kaldırmak için pasifleştirin.
+            </p>
+            </>
           )}
       </div>
+
+      {deleting && (
+        <ConfirmDialog
+          title="Sözleşmeyi Sil"
+          message={`"${deleting.title}" kalıcı olarak silinecek. Devam edilsin mi?`}
+          confirmLabel="Sil"
+          danger
+          loading={del.isPending}
+          onConfirm={() => del.mutate(deleting.id)}
+          onCancel={() => setDeleting(null)}
+        />
+      )}
 
       {open && (
         <Modal

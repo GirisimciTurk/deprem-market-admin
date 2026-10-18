@@ -9,19 +9,16 @@ import { useToast } from '../../components/ui/toast-context'
 import { api } from '../../lib/api'
 import { formatDate, formatMoney } from '../../lib/format'
 import { orderStatus } from '../../lib/statusLabels'
-import type { Customer, Order } from '../../lib/types'
+import type { CustomerView, OperatorCustomer, OrderView } from '../../lib/types'
 
 interface CustomerDetailProps {
-  customer: Customer
+  customer: OperatorCustomer
   onClose: () => void
 }
 
-interface OrdersResponse {
-  orders: Order[]
-  count: number
-}
-
-export default function CustomerDetail({ customer, onClose }: CustomerDetailProps) {
+export default function CustomerDetail({ customer: initial, onClose }: CustomerDetailProps) {
+  // Kaydedilen hâl gobit'in yanıtından gelir; modal açıkken güncel bilgiyi gösterir.
+  const [customer, setCustomer] = useState(initial)
   const { notify } = useToast()
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -31,24 +28,25 @@ export default function CustomerDetail({ customer, onClose }: CustomerDetailProp
     phone: customer.phone ?? '',
   })
 
-  // Fetch customer orders from Medusa API using their email
-  const { data, isLoading, isError, error } = useQuery<OrdersResponse>({
+  // Müşterinin siparişleri: gobit sipariş listesi customer_id ile süzülür (en yeni önce).
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['customer-orders', customer.id],
     queryFn: () =>
-      api.get<OrdersResponse>('/admin/orders', {
-        q: customer.email,
+      api.list<OrderView>('/admin/v1/orders', {
+        customer_id: customer.id,
         limit: 50,
       }),
   })
 
   const updateMutation = useMutation({
     mutationFn: () =>
-      api.post(`/admin/customers/${customer.id}`, {
-        first_name: form.first_name,
-        last_name: form.last_name,
-        phone: form.phone,
+      api.put<CustomerView>(`/admin/v1/customers/${customer.id}`, {
+        first_name: form.first_name.trim(),
+        last_name: form.last_name.trim(),
+        phone: form.phone.trim(),
       }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (updated) setCustomer(updated)
       notify('Müşteri bilgileri güncellendi.')
       qc.invalidateQueries({ queryKey: ['customers'] })
       setEditing(false)
@@ -56,7 +54,7 @@ export default function CustomerDetail({ customer, onClose }: CustomerDetailProp
     onError: (e: Error) => notify(e.message, 'error'),
   })
 
-  const orders = data?.orders ?? []
+  const orders = data?.items ?? []
 
   return (
     <Modal title="Müşteri Detayı" onClose={onClose} size="lg">
@@ -234,7 +232,7 @@ export default function CustomerDetail({ customer, onClose }: CustomerDetailProp
                         <strong>#{o.display_id}</strong>
                       </td>
                       <td className="muted" style={{ fontSize: '0.82rem' }}>
-                        {formatDate(o.created_at)}
+                        {formatDate(o.placed_at ?? o.created_at)}
                       </td>
                       <td>
                         <Badge status={orderStatus(o.status)} />

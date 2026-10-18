@@ -6,39 +6,47 @@ import Badge from '../../components/ui/Badge'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState, EmptyState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { api } from '../../lib/api'
 
 interface CommissionRule {
   category_id: string
+  /** Boş: kural, artık var olmayan bir kategoriye ait (yalnız kaldırılabilir). */
   category_name: string
-  rate: number | null
+  /** Baz puan (1250 = %12,5); null = kural yok, satıcının oranı geçerli. */
+  rate_bps: number | null
 }
 
 interface RulesResponse {
-  rules: CommissionRule[]
-  count: number
+  items: CommissionRule[]
+  total: number
 }
+
+const pct = (bps: number) => (bps / 100).toLocaleString('tr-TR', { maximumFractionDigits: 2 })
+const categoryLabel = (r: CommissionRule) => r.category_name || `Silinmiş kategori (${r.category_id})`
 
 export default function CommissionRules() {
   const { notify } = useToast()
   const qc = useQueryClient()
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [removing, setRemoving] = useState<CommissionRule | null>(null)
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['commission-rules'],
-    queryFn: () => api.get<RulesResponse>('/admin/commission-rules'),
+    queryFn: () => api.get<RulesResponse>('/admin/v1/marketplace/commission-rules'),
   })
-  const rules = data?.rules ?? []
+  const rules = data?.items ?? []
 
   const saveMutation = useMutation({
-    mutationFn: (rule: CommissionRule & { rate: number }) =>
-      api.post<{ rule: CommissionRule }>('/admin/commission-rules', {
-        category_id: rule.category_id,
-        category_name: rule.category_name,
-        rate: rule.rate,
-      }),
-    onSuccess: () => {
+    mutationFn: ({ categoryId, rateBps }: { categoryId: string; rateBps: number }) =>
+      api.put(`/admin/v1/marketplace/commission-rules/${encodeURIComponent(categoryId)}`, { rate_bps: rateBps }),
+    onSuccess: (_r, vars) => {
       notify('Komisyon oranı güncellendi.')
+      setDrafts((d) => {
+        const next = { ...d }
+        delete next[vars.categoryId]
+        return next
+      })
       qc.invalidateQueries({ queryKey: ['commission-rules'] })
     },
     onError: (e: Error) => notify(e.message, 'error'),
@@ -46,18 +54,27 @@ export default function CommissionRules() {
 
   const deleteMutation = useMutation({
     mutationFn: (categoryId: string) =>
-      api.delete<{ category_id: string; deleted: boolean }>(`/admin/commission-rules/${categoryId}`),
-    onSuccess: () => {
+      api.delete<{ category_id: string; deleted: boolean }>(`/admin/v1/marketplace/commission-rules/${encodeURIComponent(categoryId)}`),
+    onSuccess: (_r, categoryId) => {
       notify('Kategori oranı kaldırıldı (satıcı oranına döndü).')
+      setRemoving(null)
+      setDrafts((d) => {
+        const next = { ...d }
+        delete next[categoryId]
+        return next
+      })
       qc.invalidateQueries({ queryKey: ['commission-rules'] })
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      setRemoving(null)
+      notify(e.message, 'error')
+    },
   })
 
   function draftValue(rule: CommissionRule): string {
     const draft = drafts[rule.category_id]
     if (draft !== undefined) return draft
-    return rule.rate != null ? String(rule.rate) : ''
+    return rule.rate_bps != null ? String(rule.rate_bps / 100) : ''
   }
 
   function handleSave(rule: CommissionRule) {
@@ -66,18 +83,12 @@ export default function CommissionRules() {
       notify('Lütfen bir komisyon oranı girin.', 'error')
       return
     }
-    const rate = Number(raw)
+    const rate = Number(raw.replace(',', '.'))
     if (Number.isNaN(rate) || rate < 0 || rate > 100) {
       notify('Komisyon oranı 0 ile 100 arasında olmalıdır.', 'error')
       return
     }
-    saveMutation.mutate({ ...rule, rate })
-  }
-
-  function handleDelete(rule: CommissionRule) {
-    if (window.confirm(`"${rule.category_name}" kategorisinin komisyon oranını kaldırmak istediğinize emin misiniz? Bu kategorideki ürünler satıcının kendi oranına döner.`)) {
-      deleteMutation.mutate(rule.category_id)
-    }
+    saveMutation.mutate({ categoryId: rule.category_id, rateBps: Math.round(rate * 100) })
   }
 
   return (
@@ -134,10 +145,10 @@ export default function CommissionRules() {
                   const pending = saveMutation.isPending || deleteMutation.isPending
                   return (
                     <tr key={rule.category_id}>
-                      <td style={{ fontWeight: 600 }}>{rule.category_name}</td>
+                      <td style={{ fontWeight: 600 }} className={rule.category_name ? undefined : 'muted'}>{categoryLabel(rule)}</td>
                       <td>
-                        {rule.rate != null ? (
-                          <Badge status={{ label: `%${rule.rate}`, variant: 'info' }} />
+                        {rule.rate_bps != null ? (
+                          <Badge status={{ label: `%${pct(rule.rate_bps)}`, variant: 'info' }} />
                         ) : (
                           <span className="muted" style={{ fontSize: '0.85rem' }}>Satıcı oranı</span>
                         )}
@@ -168,13 +179,13 @@ export default function CommissionRules() {
                           >
                             <Save size={14} /> Kaydet
                           </button>
-                          {rule.rate != null && (
+                          {rule.rate_bps != null && (
                             <button
                               className="btn btn--secondary btn--icon btn--sm"
                               style={{ color: 'var(--accent-danger)' }}
                               title="Kategori oranını kaldır"
                               disabled={pending}
-                              onClick={() => handleDelete(rule)}
+                              onClick={() => setRemoving(rule)}
                             >
                               <Trash2 size={14} />
                             </button>
@@ -189,6 +200,18 @@ export default function CommissionRules() {
           </div>
         )}
       </div>
+
+      {removing && (
+        <ConfirmDialog
+          title="Kategori Oranını Kaldır"
+          message={`"${categoryLabel(removing)}" kategorisinin komisyon oranı kaldırılacak; bu kategorideki ürünler satıcının kendi oranına döner.`}
+          confirmLabel="Kaldır"
+          danger
+          loading={deleteMutation.isPending}
+          onConfirm={() => deleteMutation.mutate(removing.category_id)}
+          onCancel={() => setRemoving(null)}
+        />
+      )}
     </>
   )
 }

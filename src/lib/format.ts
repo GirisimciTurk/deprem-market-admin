@@ -1,7 +1,7 @@
 import { format } from 'date-fns'
 import { tr } from 'date-fns/locale'
 
-// This Medusa backend stores money amounts in minor units (e.g. 149900 = 1499,00 TRY),
+// gobit stores every money amount in minor units (kuruş, e.g. 149900 = 1499,00 TRY),
 // so all amounts are divided by 100 for display and multiplied back on save.
 export const MONEY_DIVISOR = 100
 
@@ -15,7 +15,7 @@ export function toMinor(value: number): number {
   return Math.round(value * MONEY_DIVISOR)
 }
 
-/** Format a stored Medusa money amount (minor units) as Turkish currency. */
+/** Format a stored money amount (minor units, kuruş) as Turkish currency. */
 export function formatMoney(amount: number | null | undefined, currencyCode = 'try'): string {
   const value = toMajor(amount)
   try {
@@ -26,27 +26,6 @@ export function formatMoney(amount: number | null | undefined, currencyCode = 't
     }).format(value)
   } catch {
     return `${value.toFixed(2)} ${(currencyCode || 'TRY').toUpperCase()}`
-  }
-}
-
-/**
- * Format a major-unit TRY amount as currency.
- *
- * Özel hizmet talebi tutarları (teklif, keşif ücreti, kapora, bakiye) Medusa
- * sipariş tutarlarının aksine TAM LİRA (major) saklanır; `formatMoney`'nin /100
- * bölmesi burada yanlış olur. Bu yardımcı bölme yapmadan biçimlendirir.
- */
-export function formatLira(value: number | null | undefined): string {
-  const n = typeof value === 'number' ? value : 0
-  try {
-    return new Intl.NumberFormat('tr-TR', {
-      style: 'currency',
-      currency: 'TRY',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    }).format(n)
-  } catch {
-    return `${n.toLocaleString('tr-TR')} ₺`
   }
 }
 

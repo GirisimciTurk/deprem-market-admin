@@ -1,29 +1,20 @@
 import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { ShoppingCart, Eye, Search } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
 import { LoadingState } from '../../components/ui/Spinner'
 import { EmptyState, ErrorState } from '../../components/ui/StateBox'
-import { useToast } from '../../components/ui/toast-context'
+import TruncatedNote from '../../components/ui/TruncatedNote'
 import { useDebounce } from '../../lib/useDebounce'
 import { api } from '../../lib/api'
-import type { Order } from '../../lib/types'
+import type { OperatorOrder, ScanPage } from '../../lib/types'
 import { orderStatus, paymentStatus, fulfillmentStatus } from '../../lib/statusLabels'
 import { formatMoney, formatDate } from '../../lib/format'
 import OrderDetail from './OrderDetail'
 
 const LIMIT = 20
-const ORDER_FIELDS =
-  'id,display_id,email,status,payment_status,fulfillment_status,total,original_total,summary.*,currency_code,created_at,*items,*shipping_address,*fulfillments'
-
-interface OrdersResponse {
-  orders: Order[]
-  count: number
-  offset: number
-  limit: number
-}
 
 const STATUS_OPTIONS = [
   { value: '', label: 'Tüm Durumlar' },
@@ -33,53 +24,30 @@ const STATUS_OPTIONS = [
   { value: 'archived', label: 'Arşivlendi' },
 ]
 
+// Siparişler pazaryerinin operatör listesinden gelir (en yeni önce): ödeme ve
+// kargo durumu, mağazalar ve arama (sipariş no, e-posta, ad, telefon) dahil.
+// Arama en yeni 10.000 siparişi tarar; sınıra takılırsa `truncated` gelir.
 export default function Orders() {
-  const queryClient = useQueryClient()
-  const { notify } = useToast()
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
-  const [selected, setSelected] = useState<Order | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
 
   const debouncedSearch = useDebounce(search)
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['orders', offset, debouncedSearch, statusFilter],
     queryFn: () =>
-      api.get<OrdersResponse>('/admin/orders', {
+      api.get<ScanPage<OperatorOrder>>('/admin/v1/marketplace/orders', {
         limit: LIMIT,
         offset,
-        fields: ORDER_FIELDS,
-        order: '-created_at',
-        q: debouncedSearch || undefined,
+        q: debouncedSearch.trim() || undefined,
         status: statusFilter || undefined,
       }),
     placeholderData: keepPreviousData,
   })
 
-  const cancelMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/orders/${id}/cancel`),
-    onSuccess: () => {
-      notify('Sipariş iptal edildi.')
-      queryClient.invalidateQueries({ queryKey: ['orders'] })
-      setSelected(null)
-    },
-    onError: (e: Error) => notify(e.message, 'error'),
-  })
-
-  const refundMutation = useMutation({
-    mutationFn: ({ order, amount }: { order: Order; amount?: number }) =>
-      api.post(`/admin/order-refunds`, amount ? { order_id: order.id, amount } : { order_id: order.id }),
-    onSuccess: () => {
-      notify('Para iadesi yapıldı.')
-      queryClient.invalidateQueries({ queryKey: ['orders'] })
-      setSelected(null)
-    },
-    onError: (e: Error) => notify(e.message, 'error'),
-  })
-
-  const orders = data?.orders ?? []
-  const busy = cancelMutation.isPending || refundMutation.isPending
+  const orders = data?.items ?? []
 
   return (
     <>
@@ -91,7 +59,7 @@ export default function Orders() {
             <Search size={16} />
             <input
               type="text"
-              placeholder="Sipariş no veya e-posta ile ara..."
+              placeholder="Sipariş no, e-posta, ad veya telefon ile ara..."
               className="header__search-input"
               style={{ width: '100%' }}
               value={search}
@@ -116,6 +84,8 @@ export default function Orders() {
             ))}
           </select>
         </div>
+
+        <TruncatedNote show={data?.truncated} />
 
         {isLoading ? (
           <LoadingState label="Siparişler yükleniyor..." />
@@ -142,6 +112,7 @@ export default function Orders() {
                   <tr>
                     <th>Sipariş</th>
                     <th>Müşteri</th>
+                    <th>Mağaza</th>
                     <th>Tutar</th>
                     <th>Ödeme</th>
                     <th>Kargo</th>
@@ -159,14 +130,16 @@ export default function Orders() {
                         </div>
                       </td>
                       <td>
-                        <div>
-                          {o.shipping_address?.first_name} {o.shipping_address?.last_name}
-                        </div>
+                        <div>{o.shipping_name || o.customer_name || <span className="muted">—</span>}</div>
                         <div className="muted" style={{ fontSize: '0.78rem' }}>
                           {o.email}
+                          {!o.customer_id && ' · misafir'}
                         </div>
                       </td>
-                      <td className="nowrap">{formatMoney(o.summary?.original_order_total ?? o.original_total ?? o.total, o.currency_code)}</td>
+                      <td style={{ fontSize: '0.85rem' }}>
+                        {o.sellers.length > 0 ? o.sellers.map((s) => s.name).join(', ') : <span className="muted">—</span>}
+                      </td>
+                      <td className="nowrap">{formatMoney(o.total, o.currency_code)}</td>
                       <td>
                         <Badge status={paymentStatus(o.payment_status)} />
                       </td>
@@ -174,11 +147,11 @@ export default function Orders() {
                         <Badge status={fulfillmentStatus(o.fulfillment_status)} />
                       </td>
                       <td className="nowrap muted" style={{ fontSize: '0.8rem' }}>
-                        {formatDate(o.created_at)}
+                        {formatDate(o.placed_at ?? o.created_at)}
                       </td>
                       <td>
                         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                          <button className="btn btn--secondary btn--sm" onClick={() => setSelected(o)}>
+                          <button className="btn btn--secondary btn--sm" onClick={() => setSelectedId(o.id)}>
                             <Eye size={15} /> Detay
                           </button>
                         </div>
@@ -188,20 +161,12 @@ export default function Orders() {
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>
 
-      {selected && (
-        <OrderDetail
-          order={selected}
-          busy={busy}
-          onClose={() => setSelected(null)}
-          onCancel={() => cancelMutation.mutate(selected.id)}
-          onRefund={(amount) => refundMutation.mutate({ order: selected, amount })}
-        />
-      )}
+      {selectedId && <OrderDetail orderId={selectedId} onClose={() => setSelectedId(null)} />}
     </>
   )
 }

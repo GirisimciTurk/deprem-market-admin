@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Truck, Save, Trash2, Plus, Info } from 'lucide-react'
 import Header from '../../components/layout/Header'
@@ -13,7 +13,6 @@ interface Tier {
   fee: number // kuruş
 }
 interface Tariff {
-  id: string
   tiers: Tier[]
   per_extra_fee: number // kuruş
 }
@@ -25,27 +24,33 @@ interface TierRow {
 }
 
 export default function CargoTariff() {
-  const qc = useQueryClient()
-  const { notify } = useToast()
-  const [rows, setRows] = useState<TierRow[]>([])
-  const [perExtra, setPerExtra] = useState('') // ₺
-
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['cargo-tariff'],
-    queryFn: () => api.get<{ tariff: Tariff }>('/admin/cargo-tariff'),
+    queryFn: () => api.get<Tariff>('/admin/v1/marketplace/cargo-tariff'),
   })
 
-  useEffect(() => {
-    if (data?.tariff) {
-      setRows(
-        (data.tariff.tiers ?? []).map((t) => ({
-          max_desi: String(t.max_desi),
-          fee: String(toMajor(t.fee)),
-        }))
-      )
-      setPerExtra(String(toMajor(data.tariff.per_extra_fee ?? 0)))
-    }
-  }, [data])
+  return (
+    <>
+      <Header title="Kargo Tarifesi" subtitle="Desi bazlı kargo ücreti — satıcı hakedişinden kesilir" />
+      {isLoading ? (
+        <div style={{ padding: 24 }}><LoadingState label="Tarife yükleniyor..." /></div>
+      ) : isError || !data ? (
+        <div style={{ padding: 24 }}><ErrorState message={(error as Error)?.message} onRetry={() => refetch()} /></div>
+      ) : (
+        <TariffEditor key={JSON.stringify(data)} tariff={data} />
+      )}
+    </>
+  )
+}
+
+/** Tarife düzenleyici; sunucudaki tarife değişince (key) taze değerlerle yeniden kurulur. */
+function TariffEditor({ tariff }: { tariff: Tariff }) {
+  const qc = useQueryClient()
+  const { notify } = useToast()
+  const [rows, setRows] = useState<TierRow[]>(() =>
+    (tariff.tiers ?? []).map((t) => ({ max_desi: String(t.max_desi), fee: String(toMajor(t.fee)) })),
+  )
+  const [perExtra, setPerExtra] = useState(() => String(toMajor(tariff.per_extra_fee ?? 0))) // ₺
 
   const saveM = useMutation({
     mutationFn: () => {
@@ -56,7 +61,7 @@ export default function CargoTariff() {
         }))
         .filter((t) => Number.isFinite(t.max_desi) && t.max_desi > 0 && Number.isFinite(t.fee) && t.fee >= 0)
         .sort((a, b) => a.max_desi - b.max_desi)
-      return api.put('/admin/cargo-tariff', {
+      return api.put<Tariff>('/admin/v1/marketplace/cargo-tariff', {
         tiers,
         per_extra_fee: toMinor(Number(String(perExtra).replace(',', '.')) || 0),
       })
@@ -68,9 +73,6 @@ export default function CargoTariff() {
     onError: (e: Error) => notify(e.message, 'error'),
   })
 
-  if (isLoading) return <LoadingState label="Tarife yükleniyor..." />
-  if (isError) return <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
-
   const setRow = (i: number, patch: Partial<TierRow>) =>
     setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
   const addRow = () => setRows((rs) => [...rs, { max_desi: '', fee: '' }])
@@ -79,8 +81,6 @@ export default function CargoTariff() {
   const valid = rows.length > 0 && rows.every((r) => Number(r.max_desi) > 0 && Number(String(r.fee).replace(',', '.')) >= 0)
 
   return (
-    <>
-      <Header title="Kargo Tarifesi" subtitle="Desi bazlı kargo ücreti — satıcı hakedişinden kesilir" />
       <div style={{ padding: 24, maxWidth: 720 }}>
         <div className="card" style={{ display: 'flex', gap: 10, padding: '12px 16px', marginBottom: 16, color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
           <Info size={18} style={{ color: 'var(--accent-info)', flexShrink: 0 }} />
@@ -137,9 +137,8 @@ export default function CargoTariff() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 16, color: 'var(--text-tertiary)', fontSize: '0.82rem' }}>
-          <Truck size={15} /> Kargo firması: <strong>Yurtiçi Kargo</strong> (manuel mod). Gerçek API entegrasyonu bağlandığında ücretler otomatik hesaplanabilir.
+          <Truck size={15} /> Kargo firması: <strong>Yurtiçi Kargo</strong> (anlaşmalı). Satıcının kendi kargosuyla gönderdiği paketlerden kargo ücreti kesilmez.
         </div>
       </div>
-    </>
   )
 }

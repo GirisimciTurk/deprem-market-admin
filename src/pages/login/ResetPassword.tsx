@@ -8,7 +8,9 @@ import './Login.css'
 export default function ResetPassword() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  // E-postadaki bağlantı: {panel}/reset-password?token=…&email=…
   const token = searchParams.get('token') || ''
+  const email = searchParams.get('email') || ''
 
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -73,6 +75,11 @@ export default function ResetPassword() {
           </div>
         ) : (
           <form onSubmit={handleSubmit}>
+            {email && (
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-tertiary)', marginBottom: 18 }}>
+                Hesap: <strong style={{ color: 'var(--text-secondary)' }}>{email}</strong>
+              </p>
+            )}
             {error && <div className="login__error">{error}</div>}
 
             <div className="field">

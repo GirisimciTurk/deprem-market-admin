@@ -1,4 +1,4 @@
-/** Satıcı performans karnesi + analitik tipleri (backend lib/seller-scorecard ile eş). */
+/** Satıcı performans karnesi + analitik tipleri (gobit dtm/kampanya_performance.go ile eş). */
 
 export interface SellerScorecard {
   seller_id: string

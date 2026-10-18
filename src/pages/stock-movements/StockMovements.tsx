@@ -11,38 +11,56 @@ import { formatDate } from '../../lib/format'
 
 const LIMIT = 25
 
+// gobit'in birleşik stok defteri (operator-API §7). Satır ürün adını taşır;
+// pazaryerinin stok düzeltme ucundan (stock-adjustments) yapılan düzeltme ve
+// sayımlarda not ve işlemi yapanın adı da gelir. Diğer satırlarda (satış, iade,
+// transfer…) bu alanlar yoktur; transferlerin gerekçesi transfer kaydında durur.
 interface Movement {
   id: string
   inventory_item_id: string
   location_id: string
-  sku?: string | null
-  product_title?: string | null
   location_name?: string | null
-  type: string
-  quantity_delta: number
-  resulting_quantity?: number | null
-  reason?: string | null
-  reference_id?: string | null
-  actor?: string | null
+  reason: string
+  from_admin_request: boolean
+  reservation_id?: string | null
+  reference?: string | null
+  delta: number
+  stocked_after: number
   created_at: string
+  variant_id?: string | null
+  sku?: string | null
+  product_id?: string | null
+  seller_id?: string | null
+  product_title?: string | null
+  /** Yalnız stock-adjustments ile yapılan düzeltme/sayım satırlarında. */
+  note?: string
+  actor_id?: string
+  actor_name?: string
+  adjustment_id?: string
 }
 
 interface Resp {
-  movements: Movement[]
-  count: number
-  offset: number
+  items: Movement[]
+  // Her defter sonuna kadar okunamadıysa null: o zaman has_more ile sayfalanır.
+  total: number | null
+  has_more: boolean
+  truncated: boolean
   limit: number
+  offset: number
 }
 
 const TYPE_META: Record<string, { label: string; color: string }> = {
   sale: { label: 'Satış', color: '#dc2626' },
-  return: { label: 'İade', color: '#16a34a' },
-  manual: { label: 'Manuel', color: '#F08C1A' },
-  transfer_in: { label: 'Transfer (Giriş)', color: '#0891b2' },
-  transfer_out: { label: 'Transfer (Çıkış)', color: '#d97706' },
-  count: { label: 'Sayım', color: '#7c3aed' },
-  initial: { label: 'Kurulum', color: '#64748b' },
+  return_restock: { label: 'İade', color: '#16a34a' },
+  adjustment: { label: 'Düzeltme / Transfer', color: '#F08C1A' },
+  stock_count: { label: 'Sayım', color: '#7c3aed' },
+  cancellation: { label: 'İptal', color: '#0891b2' },
+  replacement: { label: 'Değişim', color: '#d97706' },
+  supplier_receipt: { label: 'Tedarik Girişi', color: '#64748b' },
 }
+
+// Defter en çok ilk 1000 satıra kadar sayfalanabilir (offset + limit ≤ 1000).
+const MAX_WINDOW = 1000
 
 const TYPE_OPTIONS = [
   { value: '', label: 'Tüm türler' },
@@ -58,16 +76,21 @@ export default function StockMovements() {
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['stock-movements', offset, debounced, type],
     queryFn: () =>
-      api.get<Resp>('/admin/stock-movements', {
+      api.get<Resp>('/admin/v1/marketplace/stock-movements', {
         limit: LIMIT,
         offset,
         q: debounced || undefined,
-        type: type || undefined,
+        reason: type || undefined,
       }),
     placeholderData: keepPreviousData,
   })
 
-  const movements = data?.movements ?? []
+  const movements = data?.items ?? []
+  // Kesin toplam yoksa bir sonraki sayfanın varlığını sayıya katarak sayfalayıcıyı besle.
+  const count = Math.min(
+    data?.total ?? (data ? offset + movements.length + (data.has_more ? 1 : 0) : 0),
+    MAX_WINDOW
+  )
 
   return (
     <>
@@ -89,6 +112,12 @@ export default function StockMovements() {
           </select>
         </div>
 
+        {data?.truncated && (
+          <div className="card muted" style={{ marginBottom: 12, fontSize: '0.82rem' }}>
+            Eşleşen kalem sayısı tek seferde okunabilecek sınırı aşıyor; liste eksik olabilir. Aramayı daraltın.
+          </div>
+        )}
+
         {isLoading ? (
           <LoadingState label="Hareketler yükleniyor..." />
         ) : isError ? (
@@ -97,7 +126,7 @@ export default function StockMovements() {
           <EmptyState
             icon={<History size={26} />}
             title="Stok hareketi yok"
-            description="Henüz kayıtlı stok hareketi yok. Satış, iade, manuel düzeltme, transfer ve sayımlar burada listelenir."
+            description="Bu filtreye uyan stok hareketi yok. Satış, iade, düzeltme, transfer ve sayımlar burada listelenir."
           />
         ) : (
           <>
@@ -111,14 +140,15 @@ export default function StockMovements() {
                     <th>Lokasyon</th>
                     <th style={{ textAlign: 'center' }}>Değişim</th>
                     <th style={{ textAlign: 'center' }}>Sonraki</th>
-                    <th>Açıklama</th>
-                    <th>Yapan</th>
+                    <th>Kaynak</th>
+                    <th>İşlemi yapan</th>
+                    <th>Not</th>
                   </tr>
                 </thead>
                 <tbody>
                   {movements.map((m) => {
-                    const meta = TYPE_META[m.type] ?? { label: m.type, color: '#64748b' }
-                    const up = m.quantity_delta > 0
+                    const meta = TYPE_META[m.reason] ?? { label: m.reason, color: '#64748b' }
+                    const up = m.delta > 0
                     return (
                       <tr key={m.id}>
                         <td className="nowrap muted" style={{ fontSize: '0.8rem' }}>{formatDate(m.created_at)}</td>
@@ -128,23 +158,29 @@ export default function StockMovements() {
                           </span>
                         </td>
                         <td>
-                          <div style={{ fontSize: '0.875rem' }}>{m.product_title ?? '—'}</div>
+                          <div style={{ fontSize: '0.875rem' }}>{m.product_title || '—'}</div>
                           <div className="muted" style={{ fontSize: '0.74rem' }}>{m.sku ?? m.inventory_item_id}</div>
                         </td>
                         <td className="muted" style={{ fontSize: '0.82rem' }}>{m.location_name ?? '—'}</td>
                         <td style={{ textAlign: 'center', fontWeight: 700, color: up ? 'var(--success,#16a34a)' : 'var(--danger,#dc2626)' }}>
-                          {up ? '+' : ''}{m.quantity_delta}
+                          {up ? '+' : ''}{m.delta}
                         </td>
-                        <td style={{ textAlign: 'center' }}>{m.resulting_quantity ?? '—'}</td>
-                        <td className="muted" style={{ fontSize: '0.8rem', maxWidth: 240 }}>{m.reason ?? '—'}</td>
-                        <td className="muted" style={{ fontSize: '0.78rem' }}>{m.actor ?? 'sistem'}</td>
+                        <td style={{ textAlign: 'center' }}>{m.stocked_after}</td>
+                        <td className="muted" style={{ fontSize: '0.78rem' }}>
+                          {m.from_admin_request ? 'Panel' : 'Sistem'}
+                          {m.reference && <div style={{ fontSize: '0.72rem' }}>{m.reference}</div>}
+                        </td>
+                        <td className="muted" style={{ fontSize: '0.8rem' }}>{m.actor_name || '—'}</td>
+                        <td style={{ fontSize: '0.8rem', maxWidth: 260, wordBreak: 'break-word' }}>
+                          {m.note || <span className="muted">—</span>}
+                        </td>
                       </tr>
                     )
                   })}
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={count} onChange={setOffset} />
           </>
         )}
       </div>

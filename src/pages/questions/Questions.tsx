@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
-import { MessageCircleQuestion, Package, Store, EyeOff, RotateCcw, Trash2 } from 'lucide-react'
+import { MessageCircleQuestion, Package, Store, EyeOff, RotateCcw, Trash2, Search } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
+import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import { LoadingState } from '../../components/ui/Spinner'
 import { EmptyState, ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
-import { api } from '../../lib/api'
-import type { StatusMeta } from '../../lib/statusLabels'
+import { useDebounce } from '../../lib/useDebounce'
+import { api, type Page } from '../../lib/api'
+import { questionStatus } from '../../lib/statusLabels'
 import { formatDate } from '../../lib/format'
 
 const LIMIT = 20
@@ -20,16 +22,13 @@ const STATUS_OPTIONS = [
   { value: 'rejected', label: 'Reddedilen' },
 ]
 
-function qStatus(status: string): StatusMeta {
-  if (status === 'answered') return { label: 'Yayında', variant: 'success' }
-  if (status === 'rejected') return { label: 'Reddedildi', variant: 'danger' }
-  return { label: 'Yanıt Bekliyor', variant: 'warning' }
-}
-
+/** A product question (GET /admin/v1/marketplace/questions). */
 interface AdminQuestion {
   id: string
   product_id: string
+  product_handle?: string
   product_title: string
+  seller_id: string
   customer_name: string
   customer_email?: string | null
   question: string
@@ -37,29 +36,30 @@ interface AdminQuestion {
   status: string
   created_at: string
   answered_at?: string | null
-  seller?: { id: string; name: string } | null
+  seller?: { id: string; name: string; handle: string } | null
 }
 
-interface QuestionsResponse {
-  questions: AdminQuestion[]
-  count: number
-  offset: number
-  limit: number
-}
+// Silme yalnız gizlenmiş (reddedilmiş) soruda açıktır: yayındaki bir yanıt tek
+// tıkla kaybolmasın diye önce gizlenir, sonra silinir. Silme soranın adını ve
+// e-postasını da siler.
 
 export default function Questions() {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const [offset, setOffset] = useState(0)
   const [statusFilter, setStatusFilter] = useState('')
+  const [search, setSearch] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<AdminQuestion | null>(null)
+  const debounced = useDebounce(search)
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['product-questions', offset, statusFilter],
+    queryKey: ['product-questions', offset, statusFilter, debounced],
     queryFn: () =>
-      api.get<QuestionsResponse>('/admin/product-questions', {
+      api.get<Page<AdminQuestion>>('/admin/v1/marketplace/questions', {
         limit: LIMIT,
         offset,
         status: statusFilter || undefined,
+        q: debounced.trim() || undefined,
       }),
     placeholderData: keepPreviousData,
   })
@@ -68,7 +68,7 @@ export default function Questions() {
 
   const moderate = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'reject' | 'restore' }) =>
-      api.post(`/admin/product-questions/${id}`, { action }),
+      api.post(`/admin/v1/marketplace/questions/${id}/${action}`),
     onSuccess: (_r, vars) => {
       notify(vars.action === 'reject' ? 'Soru gizlendi.' : 'Soru geri alındı.')
       refresh()
@@ -77,22 +77,37 @@ export default function Questions() {
   })
 
   const remove = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/product-questions/${id}`),
+    mutationFn: (id: string) => api.delete(`/admin/v1/marketplace/questions/${id}`),
     onSuccess: () => {
       notify('Soru kalıcı olarak silindi.')
+      setDeleteTarget(null)
       refresh()
     },
     onError: (e: Error) => notify(e.message, 'error'),
   })
 
   const busy = moderate.isPending || remove.isPending
-  const questions = data?.questions ?? []
+  const questions = data?.items ?? []
 
   return (
     <>
       <Header title="Sorular" subtitle="Ürün sorularını ve satıcı yanıtlarını moderasyon" />
       <div style={{ padding: '24px' }}>
         <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap' }}>
+          <div className="header__search" style={{ flex: 1, minWidth: 220 }}>
+            <Search size={16} />
+            <input
+              type="text"
+              placeholder="Soru, yanıt, ürün veya soran kişi ara..."
+              className="header__search-input"
+              style={{ width: '100%' }}
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setOffset(0)
+              }}
+            />
+          </div>
           <select
             value={statusFilter}
             onChange={(e) => {
@@ -131,7 +146,7 @@ export default function Questions() {
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.82rem' }} className="muted">
                       <Store size={13} /> {q.seller?.name ?? '—'}
                     </span>
-                    <Badge status={qStatus(q.status)} />
+                    <Badge status={questionStatus(q.status)} />
                     <span className="muted" style={{ marginLeft: 'auto', fontSize: '0.78rem' }}>
                       {q.customer_name} · {formatDate(q.created_at)}
                     </span>
@@ -174,24 +189,36 @@ export default function Questions() {
                         <RotateCcw size={14} /> Geri Al
                       </button>
                     )}
-                    <button
-                      className="btn btn--secondary btn--sm"
-                      style={{ color: 'var(--accent-danger)' }}
-                      disabled={busy}
-                      onClick={() => {
-                        if (window.confirm('Bu soru kalıcı olarak silinsin mi?')) remove.mutate(q.id)
-                      }}
-                    >
-                      <Trash2 size={14} /> Sil
-                    </button>
+                    {q.status === 'rejected' && (
+                      <button
+                        className="btn btn--secondary btn--sm"
+                        style={{ color: 'var(--accent-danger)' }}
+                        disabled={busy}
+                        onClick={() => setDeleteTarget(q)}
+                      >
+                        <Trash2 size={14} /> Sil
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Soruyu Sil"
+          message="Bu soru kalıcı olarak silinecek; soranın adı ve e-postası da silinir. Bu işlem geri alınamaz."
+          confirmLabel="Kalıcı Olarak Sil"
+          danger
+          loading={remove.isPending}
+          onConfirm={() => remove.mutate(deleteTarget.id)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </>
   )
 }

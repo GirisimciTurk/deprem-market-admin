@@ -6,10 +6,24 @@ import { useToast } from '../../components/ui/toast-context'
 import { api } from '../../lib/api'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
-import type { Announcement, CookieConsent, NavLink, StoreDetails, SettingsResponse } from './settings-types'
+import type { Announcement, CookieConsent, NavLink, StoreDetails, StorefrontSetting } from './settings-types'
 import { StoreTab, NavTab, AnnouncementTab, CookieTab } from './settings-tabs'
 import SettingsPreview from './settings-preview'
 import './Settings.css'
+
+// Vitrin ayarları gobit dtm'nin anahtar → değer deposunda durur. Vitrinin
+// okuyabildiği anahtarlar beyaz listededir: announcement, cookie-consent, menu,
+// store. Mağaza bilgileri `store`, navigasyon `menu` anahtarına yazılır; eski
+// adlarla (store-details, nav-links) kaydedilmiş değer varsa yalnız okunur.
+const KEY = {
+  store: 'store',
+  nav: 'menu',
+  announcement: 'announcement',
+  cookie: 'cookie-consent',
+} as const
+const LEGACY_KEY: Record<string, string> = { 'store-details': KEY.store, 'nav-links': KEY.nav }
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 export default function SettingsPage() {
   const { notify } = useToast()
@@ -44,62 +58,78 @@ export default function SettingsPage() {
     declineLabel: 'Reddet'
   })
 
-  // Fetch Settings from Medusa
-  const { data, isLoading, isError, error, refetch } = useQuery<SettingsResponse>({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['storefront-settings'],
-    queryFn: () => api.get<SettingsResponse>('/admin/storefront-settings')
+    queryFn: () => api.get<StorefrontSetting[]>('/admin/v1/marketplace/storefront-settings'),
   })
 
   // Populating states when data is fetched
   useEffect(() => {
-    if (data?.settings && Array.isArray(data.settings)) {
-      data.settings.forEach((setting) => {
-        if (setting.key === 'store-details' && setting.value) {
-          setStoreDetails((prev) => ({ ...prev, ...setting.value }))
-        } else if (setting.key === 'nav-links' && Array.isArray(setting.value)) {
-          setNavLinks(setting.value)
-        } else if (setting.key === 'announcement' && setting.value) {
-          setAnnouncement((prev) => ({ ...prev, ...setting.value }))
-        } else if (setting.key === 'cookie-consent' && setting.value) {
-          setCookieConsent((prev) => ({ ...prev, ...setting.value }))
-        }
-      })
-    }
+    if (!Array.isArray(data)) return
+    // Eski adlı kayıtlar önce, güncel adlılar sonra uygulanır: ikisi de varsa güncel kazanır.
+    const ordered = [...data].sort((a, b) => Number(!(a.key in LEGACY_KEY)) - Number(!(b.key in LEGACY_KEY)))
+    ordered.forEach((setting) => {
+      const key = LEGACY_KEY[setting.key] ?? setting.key
+      const value = setting.value
+      if (key === KEY.store && isObject(value)) {
+        setStoreDetails((prev) => ({ ...prev, ...(value as Partial<StoreDetails>) }))
+      } else if (key === KEY.nav && Array.isArray(value)) {
+        setNavLinks(value as NavLink[])
+      } else if (key === KEY.announcement && isObject(value)) {
+        setAnnouncement((prev) => ({ ...prev, ...(value as Partial<Announcement>) }))
+      } else if (key === KEY.cookie && isObject(value)) {
+        setCookieConsent((prev) => ({ ...prev, ...(value as Partial<CookieConsent>) }))
+      }
+    })
   }, [data])
 
-  // Save Settings handler
-  const handleSave = async (key: string, value: any) => {
+  // Save Settings handler — bir anahtar, bir kayıt.
+  const handleSave = async (key: string, value: unknown) => {
     setSaving(true)
     try {
-      await api.post('/admin/storefront-settings', { key, value })
+      await api.put(`/admin/v1/marketplace/storefront-settings/${encodeURIComponent(key)}`, { value })
       notify('Ayarlar başarıyla kaydedildi.', 'success')
       refetch()
-    } catch (err: any) {
-      notify(err.message || 'Kaydedilirken bir hata oluştu.', 'error')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Kaydedilirken bir hata oluştu.', 'error')
     } finally {
       setSaving(false)
     }
   }
 
+  const header = (
+    <Header
+      title="Ayarlar"
+      subtitle="Mağaza genel bilgilerini ve vitrin bileşenlerini düzenleyin"
+      actions={
+        <button className="btn btn--secondary btn--sm" onClick={() => refetch()}>
+          <RefreshCw size={14} /> Yenile
+        </button>
+      }
+    />
+  )
+
   if (isLoading) {
-    return <LoadingState label="Ayarlar yükleniyor..." />
+    return (
+      <>
+        {header}
+        <LoadingState label="Ayarlar yükleniyor..." />
+      </>
+    )
   }
 
   if (isError) {
-    return <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
+    return (
+      <>
+        {header}
+        <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
+      </>
+    )
   }
 
   return (
     <>
-      <Header
-        title="Ayarlar"
-        subtitle="Mağaza genel bilgilerini ve vitrin bileşenlerini düzenleyin"
-        actions={
-          <button className="btn btn--secondary btn--sm" onClick={() => refetch()}>
-            <RefreshCw size={14} /> Yenile
-          </button>
-        }
-      />
+      {header}
 
       <div style={{ padding: '24px' }}>
         <div className="settings-grid">
@@ -137,7 +167,7 @@ export default function SettingsPage() {
                 <StoreTab
                   value={storeDetails}
                   onChange={setStoreDetails}
-                  onSave={() => handleSave('store-details', storeDetails)}
+                  onSave={() => handleSave(KEY.store, storeDetails)}
                   saving={saving}
                 />
               )}
@@ -145,7 +175,7 @@ export default function SettingsPage() {
                 <NavTab
                   value={navLinks}
                   onChange={setNavLinks}
-                  onSave={() => handleSave('nav-links', navLinks)}
+                  onSave={() => handleSave(KEY.nav, navLinks)}
                   saving={saving}
                 />
               )}
@@ -153,7 +183,7 @@ export default function SettingsPage() {
                 <AnnouncementTab
                   value={announcement}
                   onChange={setAnnouncement}
-                  onSave={() => handleSave('announcement', announcement)}
+                  onSave={() => handleSave(KEY.announcement, announcement)}
                   saving={saving}
                 />
               )}
@@ -161,7 +191,7 @@ export default function SettingsPage() {
                 <CookieTab
                   value={cookieConsent}
                   onChange={setCookieConsent}
-                  onSave={() => handleSave('cookie-consent', cookieConsent)}
+                  onSave={() => handleSave(KEY.cookie, cookieConsent)}
                   saving={saving}
                 />
               )}

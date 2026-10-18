@@ -1,96 +1,158 @@
 import { useState } from 'react'
-import { toReachableImageUrl } from '../../lib/image-url'
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
-import {
-  MessageSquare,
-  Search,
-  Check,
-  AlertTriangle,
-  Trash2,
-  Star,
-  Package,
-  User,
-  Calendar
-} from 'lucide-react'
+import { useQuery, useQueries, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { MessageSquare, Check, XCircle, Star, Package, User, Calendar, BadgeCheck, ImageIcon, Search, Trash2 } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
+import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import { LoadingState } from '../../components/ui/Spinner'
-import { ErrorState } from '../../components/ui/StateBox'
+import { EmptyState, ErrorState } from '../../components/ui/StateBox'
+import TruncatedNote from '../../components/ui/TruncatedNote'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
+import { toReachableImageUrl } from '../../lib/image-url'
+import { productReviewStatus } from '../../lib/statusLabels'
 
 const LIMIT = 20
 
+// Ürün yorumları gobit'in yorum modülünden gelir: her yorum "submitted" doğar,
+// operatör onaylar (yayın) ya da gerekçe yazarak reddeder. Reddedilen yorum
+// sonradan onaylanabilir. "Sil" pazaryeri ucundan yapılır: gobit yorumu
+// silemediği için yorum reddedilir ve tüm fotoğrafları silinir.
+// Liste pazaryeri ucundan okunur (moderasyon-API §2): AI denetiminin kararı ve
+// yorum fotoğrafları satıra eklenmiş gelir. Arama (`q`) başlık, metin, yazar ve
+// ürün adında yapılır; en yeni 2.000 yorumu tarar (`truncated`). Kararlar
+// gobit'in ucuna gider.
+
+/** AI metin denetiminin sonucu (eşik altı kararlar operatöre kalır). */
+interface ReviewAiModeration {
+  action: 'auto_approve' | 'auto_reject' | 'needs_review' | 'error' | string
+  verdict?: string
+  confidence?: number
+  reason?: string
+  at?: string
+}
+
+/** Yoruma eklenmiş, operatör onayı bekleyen fotoğraf. */
+interface ReviewPhoto {
+  id: string
+  review_id: string
+  product_id?: string
+  url: string
+  screening?: 'pending'
+  screening_reason?: string
+  created_at: string
+}
+
+/** A product review as the operator sees it (GET /admin/v1/marketplace/product-reviews). */
 interface ProductReview {
   id: string
-  productName: string
-  customerName: string
+  product_id: string
   rating: number
-  comment: string
-  status: 'pending' | 'approved' | 'spam'
-  createdAt: string
-  images: string[]
-  aiAction: string | null
-  aiConfidence: number | null
-  aiReason: string | null
-}
-
-interface BackendReview {
-  id: string
-  product_title: string
-  customer_name: string
-  rating: number
-  comment: string
-  status: 'pending' | 'approved' | 'spam'
+  title: string
+  body: string
+  author_name: string
+  status: 'submitted' | 'approved' | 'rejected'
+  verified_purchase: boolean
+  moderated_at?: string
+  moderation_note: string
+  /** A model's proposal; absent when no model was asked. */
+  suggestion?: { status: string; note: string; model: string; at: string }
   created_at: string
-  images: string[] | null
-  ai_action: string | null
-  ai_confidence: number | null
-  ai_reason: string | null
+  ai_moderation?: ReviewAiModeration
+  /** Vitrinde görünen fotoğraflar. */
+  images?: string[]
+  /** Operatör onayı bekleyen fotoğraflar. */
+  pending_photos?: ReviewPhoto[]
 }
 
-function mapReview(r: BackendReview): ProductReview {
-  return {
-    id: r.id,
-    productName: r.product_title,
-    customerName: r.customer_name,
-    rating: r.rating,
-    comment: r.comment,
-    status: r.status,
-    createdAt: r.created_at,
-    images: Array.isArray(r.images) ? r.images : [],
-    aiAction: r.ai_action ?? null,
-    aiConfidence: r.ai_confidence ?? null,
-    aiReason: r.ai_reason ?? null,
-  }
+const AI_ACTION: Record<string, { label: string; color: string; bg: string }> = {
+  auto_approve: { label: 'AI: Onayladı', color: 'var(--accent-success)', bg: 'var(--accent-success-light)' },
+  auto_reject: { label: 'AI: Reddetti', color: 'var(--accent-danger)', bg: 'var(--accent-danger-light)' },
+  needs_review: { label: 'AI: İncele', color: 'var(--accent-warning)', bg: 'var(--accent-warning-light)' },
+  error: { label: 'AI: Hata', color: 'var(--text-tertiary)', bg: 'var(--bg-tertiary)' },
 }
 
-/** AI moderasyon kararını küçük bir rozet olarak gösterir. */
-function AiBadge({ action, confidence, reason }: { action: string | null; confidence: number | null; reason: string | null }) {
-  if (!action) return null
-  const map: Record<string, { label: string; color: string; bg: string }> = {
-    auto_approve: { label: 'AI: Onayladı', color: '#047857', bg: '#ecfdf5' },
-    auto_reject: { label: 'AI: Reddetti', color: '#b91c1c', bg: '#fef2f2' },
-    needs_review: { label: 'AI: İncele', color: '#b45309', bg: '#fffbeb' },
-    error: { label: 'AI: Hata', color: '#6b7280', bg: '#f3f4f6' },
-  }
-  const m = map[action] ?? map.error
+/** AI denetiminin kararını rozet + gerekçe olarak gösterir. */
+function AiModerationBadge({ mod }: { mod?: ReviewAiModeration }) {
+  if (!mod?.action) return null
+  const m = AI_ACTION[mod.action] ?? AI_ACTION.error
   return (
     <div style={{ marginTop: 8, display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
       <span
-        title={reason || ''}
+        title={mod.at ? new Date(mod.at).toLocaleString('tr-TR') : undefined}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.7rem', fontWeight: 700,
-          padding: '2px 8px', borderRadius: 999, color: m.color, background: m.bg, whiteSpace: 'nowrap',
+          padding: '2px 8px', borderRadius: 999, whiteSpace: 'nowrap', color: m.color, background: m.bg,
         }}
       >
-        🤖 {m.label}{confidence != null ? ` %${confidence}` : ''}
+        🤖 {m.label}{mod.confidence != null ? ` %${mod.confidence}` : ''}
       </span>
-      {reason && (
+      {mod.reason && (
         <span style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', fontStyle: 'italic', maxWidth: 360 }}>
-          {reason}
+          {mod.reason}
+        </span>
+      )}
+    </div>
+  )
+}
+
+const thumbStyle: React.CSSProperties = {
+  width: 56, height: 56, borderRadius: 'var(--radius-sm)', objectFit: 'cover',
+  border: '1px solid var(--border-primary)', display: 'block',
+}
+
+/** Onay bekleyen tek fotoğraf: küçük görsel + onayla/reddet. */
+function PendingPhoto({ photo, busy, onApprove, onReject }: {
+  photo: ReviewPhoto
+  busy: boolean
+  onApprove: () => void
+  onReject: () => void
+}) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center', width: 64 }}>
+      <a href={toReachableImageUrl(photo.url)} target="_blank" rel="noreferrer" title={photo.screening_reason || 'Fotoğrafı aç'}>
+        <img src={toReachableImageUrl(photo.url)} alt="Yorum fotoğrafı" style={{ ...thumbStyle, outline: '2px solid var(--accent-warning)' }} />
+      </a>
+      <div style={{ display: 'flex', gap: 4 }}>
+        <button
+          className="btn btn--secondary btn--icon btn--sm"
+          style={{ color: 'var(--accent-success)' }}
+          title="Fotoğrafı onayla"
+          disabled={busy}
+          onClick={onApprove}
+        >
+          <Check size={12} />
+        </button>
+        <button className="btn btn--danger btn--icon btn--sm" title="Fotoğrafı reddet" disabled={busy} onClick={onReject}>
+          <XCircle size={12} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Model önerisini küçük bir rozet olarak gösterir (karar operatöründür). */
+function SuggestionBadge({ suggestion }: { suggestion?: ProductReview['suggestion'] }) {
+  if (!suggestion) return null
+  const approve = suggestion.status === 'approved'
+  return (
+    <div style={{ marginTop: 8, display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
+      <span
+        title={suggestion.model}
+        style={{
+          display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.7rem', fontWeight: 700,
+          padding: '2px 8px', borderRadius: 999, whiteSpace: 'nowrap',
+          color: approve ? 'var(--accent-success)' : 'var(--accent-danger)',
+          background: approve ? 'var(--accent-success-light)' : 'var(--accent-danger-light)',
+        }}
+      >
+        AI önerisi: {approve ? 'Onayla' : 'Reddet'}
+      </span>
+      {suggestion.note && (
+        <span style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', fontStyle: 'italic', maxWidth: 360 }}>
+          {suggestion.note}
         </span>
       )}
     </div>
@@ -101,144 +163,115 @@ export default function Reviews() {
   const { notify } = useToast()
   const queryClient = useQueryClient()
   const [offset, setOffset] = useState(0)
+  const [statusFilter, setStatusFilter] = useState<string>('submitted')
+  const [rejectTarget, setRejectTarget] = useState<ProductReview | null>(null)
+  const [note, setNote] = useState('')
+  const [photoOffset, setPhotoOffset] = useState(0)
+  const [rejectPhoto, setRejectPhoto] = useState<ReviewPhoto | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<ProductReview | null>(null)
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<string>('')
-  const [lightbox, setLightbox] = useState<string | null>(null)
-  const debounced = useDebounce(search)
+  const q = useDebounce(search).trim()
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
-    queryKey: ['reviews', offset, debounced, statusFilter],
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ['reviews', offset, statusFilter, q],
     queryFn: () =>
-      api.get<{ reviews: BackendReview[]; count: number }>('/admin/reviews', {
+      api.get<Page<ProductReview> & { truncated?: boolean }>('/admin/v1/marketplace/product-reviews', {
         limit: LIMIT,
         offset,
-        q: debounced || undefined,
         status: statusFilter || undefined,
+        q: q || undefined,
       }),
     placeholderData: keepPreviousData,
   })
+  const reviews = data?.items ?? []
 
-  const reviews: ProductReview[] = (data?.reviews ?? []).map(mapReview)
+  // Onay bekleyen fotoğraflar ayrı bir kuyruktan okunur: yorumun kendisi
+  // yayında olsa bile fotoğrafı bekleyebilir (en eskiler önce).
+  const { data: photoPage } = useQuery({
+    queryKey: ['review-photos', photoOffset],
+    queryFn: () =>
+      api.get<Page<ReviewPhoto>>('/admin/v1/marketplace/product-review-photos', { limit: LIMIT, offset: photoOffset }),
+    placeholderData: keepPreviousData,
+  })
+  const pendingPhotos = photoPage?.items ?? []
 
-  const statusMutation = useMutation({
-    mutationFn: ({
-      id,
-      status,
-    }: {
-      id: string
-      status: 'approved' | 'spam' | 'pending'
-    }) => api.post(`/admin/reviews/${id}`, { status }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['reviews'] }),
+  const photoAction = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'approve' | 'reject' }) =>
+      api.post(`/admin/v1/marketplace/product-review-photos/${id}/${action}`),
+    onSuccess: (_r, vars) => {
+      notify(vars.action === 'approve' ? 'Fotoğraf yayınlandı.' : 'Fotoğraf reddedildi ve silindi.')
+      queryClient.invalidateQueries({ queryKey: ['reviews'] })
+      queryClient.invalidateQueries({ queryKey: ['review-photos'] })
+      setRejectPhoto(null)
+    },
+    onError: (e: Error) => {
+      notify(e.message, 'error')
+      queryClient.invalidateQueries({ queryKey: ['review-photos'] })
+    },
   })
 
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/reviews/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['reviews'] }),
+  // Yorumda yalnız ürün kimliği var; başlıklar ürün kaydından okunur (sayfa başına en çok 20).
+  const productIds = [
+    ...new Set([...reviews.map((r) => r.product_id), ...pendingPhotos.map((p) => p.product_id ?? '')].filter(Boolean)),
+  ]
+  const products = useQueries({
+    queries: productIds.map((id) => ({
+      queryKey: ['product-title', id],
+      queryFn: () => api.get<{ id: string; title: string }>(`/admin/v1/products/${id}`),
+      staleTime: 5 * 60_000,
+      retry: false,
+    })),
+  })
+  const productTitle = (id: string) => products.find((q) => q.data?.id === id)?.data?.title ?? 'Ürün'
+
+  const moderate = useMutation({
+    mutationFn: ({ id, status, note }: { id: string; status: 'approved' | 'rejected'; note?: string }) =>
+      api.post(`/admin/v1/reviews/${id}/status`, note ? { status, note } : { status }),
+    onSuccess: (_r, vars) => {
+      notify(vars.status === 'approved' ? 'Yorum yayınlandı.' : 'Yorum reddedildi.')
+      queryClient.invalidateQueries({ queryKey: ['reviews'] })
+      setRejectTarget(null)
+      setNote('')
+    },
+    onError: (e: Error) => notify(e.message, 'error'),
   })
 
-  // Action handlers
-  const handleApprove = async (id: string) => {
-    try {
-      await statusMutation.mutateAsync({ id, status: 'approved' })
-      notify('Yorum yayınlandı.', 'success')
-    } catch {
-      notify('İşlem başarısız oldu.', 'error')
-    }
-  }
+  const deleteReview = useMutation({
+    mutationFn: (id: string) => api.delete(`/admin/v1/marketplace/product-reviews/${id}`),
+    onSuccess: () => {
+      notify('Yorum silindi (reddedildi, fotoğrafları kaldırıldı).')
+      queryClient.invalidateQueries({ queryKey: ['reviews'] })
+      queryClient.invalidateQueries({ queryKey: ['review-photos'] })
+      setDeleteTarget(null)
+    },
+    onError: (e: Error) => notify(e.message, 'error'),
+  })
 
-  const handleSpam = async (id: string) => {
-    try {
-      await statusMutation.mutateAsync({ id, status: 'spam' })
-      notify('Yorum spam olarak işaretlendi.', 'info')
-    } catch {
-      notify('İşlem başarısız oldu.', 'error')
-    }
-  }
-
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Bu yorumu silmek istediğinize emin misiniz?')) return
-    try {
-      await deleteMutation.mutateAsync(id)
-      notify('Yorum silindi.')
-    } catch {
-      notify('Silme işlemi başarısız oldu.', 'error')
-    }
-  }
-
-  // Star rendering helper
-  const renderStars = (rating: number) => {
-    return Array.from({ length: 5 }).map((_, i) => (
+  const renderStars = (rating: number) =>
+    Array.from({ length: 5 }).map((_, i) => (
       <Star
         key={i}
         size={14}
         style={{
           fill: i < rating ? 'var(--accent-warning)' : 'none',
           color: i < rating ? 'var(--accent-warning)' : 'var(--text-tertiary)',
-          marginRight: '2px'
+          marginRight: '2px',
         }}
       />
     ))
-  }
 
   return (
     <>
-      {lightbox && (
-        <div
-          onClick={() => setLightbox(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Yorum fotoğrafı"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 1000,
-            background: 'rgba(0,0,0,0.8)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '32px',
-            cursor: 'zoom-out',
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setLightbox(null)}
-            aria-label="Kapat"
-            style={{
-              position: 'absolute',
-              top: 20,
-              right: 24,
-              width: 38,
-              height: 38,
-              borderRadius: '50%',
-              border: 'none',
-              background: 'rgba(0,0,0,0.6)',
-              color: '#fff',
-              fontSize: '1.1rem',
-              cursor: 'pointer',
-            }}
-          >
-            ✕
-          </button>
-          <img
-            src={toReachableImageUrl(lightbox)}
-            alt="Yorum fotoğrafı"
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: '90vw', maxHeight: '85vh', objectFit: 'contain', borderRadius: 'var(--radius-md)' }}
-          />
-        </div>
-      )}
-
       <Header title="Yorumlar" subtitle="Ürün yorumlarını moderasyon edin ve puanları izleyin" />
 
       <div style={{ padding: '24px' }}>
         {/* Filter bar */}
         <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap' }}>
-          <div className="header__search" style={{ flex: 1, minWidth: '220px' }}>
+          <div className="header__search" style={{ flex: 1, minWidth: 220 }}>
             <Search size={16} />
             <input
               type="text"
-              placeholder="Ürün, müşteri veya yorum içeriği ara..."
+              placeholder="Yorum, yazar veya ürün adı ile ara..."
               className="header__search-input"
               style={{ width: '100%' }}
               value={search}
@@ -257,171 +290,243 @@ export default function Reviews() {
             style={{ width: 'auto', minWidth: '160px' }}
           >
             <option value="">Tüm Durumlar</option>
-            <option value="pending">Onay Bekleyenler</option>
-            <option value="approved">Onaylananlar</option>
-            <option value="spam">Spam Olarak İşaretlenenler</option>
+            <option value="submitted">Onay Bekleyenler</option>
+            <option value="approved">Yayında Olanlar</option>
+            <option value="rejected">Reddedilenler</option>
           </select>
         </div>
 
-        {/* Content list */}
+        {pendingPhotos.length > 0 && (
+          <div className="card animate-fadeIn" style={{ marginBottom: 20, padding: 16 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, fontWeight: 600 }}>
+              <ImageIcon size={16} style={{ color: 'var(--accent-warning)' }} />
+              Onay bekleyen yorum fotoğrafları ({photoPage?.total ?? pendingPhotos.length})
+            </div>
+            <p className="muted" style={{ fontSize: '0.78rem', marginBottom: 12, lineHeight: 1.5 }}>
+              Otomatik denetimin emin olamadığı fotoğraflar onaylanana kadar vitrinde görünmez. Reddedilen fotoğraf yorumdan
+              çıkarılır ve dosyası silinir.
+            </p>
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+              {pendingPhotos.map((ph) => (
+                <div key={ph.id} style={{ display: 'flex', flexDirection: 'column', gap: 4, width: 140 }}>
+                  <PendingPhoto
+                    photo={ph}
+                    busy={photoAction.isPending}
+                    onApprove={() => photoAction.mutate({ id: ph.id, action: 'approve' })}
+                    onReject={() => setRejectPhoto(ph)}
+                  />
+                  <div style={{ fontSize: '0.72rem', fontWeight: 600 }}>{ph.product_id ? productTitle(ph.product_id) : 'Ürün'}</div>
+                  {ph.screening_reason && (
+                    <div className="muted" style={{ fontSize: '0.7rem', fontStyle: 'italic', lineHeight: 1.4 }}>
+                      {ph.screening_reason}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+            {(photoPage?.total ?? 0) > LIMIT && (
+              <Pagination offset={photoOffset} limit={LIMIT} count={photoPage?.total ?? 0} onChange={setPhotoOffset} />
+            )}
+          </div>
+        )}
+
+        <TruncatedNote show={data?.truncated} />
+
         {isLoading ? (
           <LoadingState />
         ) : isError ? (
-          <ErrorState message="Yorumlar yüklenemedi." onRetry={() => refetch()} />
+          <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
         ) : reviews.length === 0 ? (
           <EmptyState
             icon={<MessageSquare size={26} />}
             title="Yorum bulunamadı"
-            description={debounced || statusFilter ? 'Filtreye uygun yorum yok.' : 'Henüz hiç yorum yapılmamış.'}
+            description={q || statusFilter ? 'Arama/filtre kriterlerinize uygun yorum yok.' : 'Henüz hiç yorum yapılmamış.'}
           />
         ) : (
           <>
-          <div className="table-container animate-fadeIn" style={{ opacity: isFetching ? 0.7 : 1 }}>
-            <table>
-              <thead>
-                <tr>
-                  <th style={{ width: '220px' }}>Ürün</th>
-                  <th style={{ width: '150px' }}>Müşteri</th>
-                  <th style={{ width: '120px' }}>Puan</th>
-                  <th>Yorum</th>
-                  <th style={{ width: '120px' }}>Durum</th>
-                  <th style={{ width: '140px' }}>Tarih</th>
-                  <th style={{ width: '120px', textAlign: 'right' }}>İşlemler</th>
-                </tr>
-              </thead>
-              <tbody>
-                {reviews.map((review) => (
-                  <tr key={review.id}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '0.85rem' }}>
-                        <Package size={14} className="muted" /> {review.productName}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 500 }}>
-                        <User size={13} className="muted" /> {review.customerName}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center' }}>
-                        {renderStars(review.rating)}
-                      </div>
-                    </td>
-                    <td>
-                      <p style={{
-                        fontSize: '0.85rem',
-                        lineHeight: '1.5',
-                        color: review.status === 'spam' ? 'var(--accent-danger)' : 'var(--text-primary)',
-                        textDecoration: review.status === 'spam' ? 'line-through' : 'none',
-                        maxWidth: '400px',
-                        wordBreak: 'break-word'
-                      }}>
-                        {review.comment}
-                      </p>
-                      {review.images.length > 0 && (
-                        <div style={{ display: 'flex', gap: '6px', marginTop: '8px', flexWrap: 'wrap' }}>
-                          {review.images.map((img, idx) => (
+            <div className="table-container animate-fadeIn" style={{ opacity: isFetching ? 0.7 : 1 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: '220px' }}>Ürün</th>
+                    <th style={{ width: '150px' }}>Müşteri</th>
+                    <th style={{ width: '120px' }}>Puan</th>
+                    <th>Yorum</th>
+                    <th style={{ width: '120px' }}>Durum</th>
+                    <th style={{ width: '140px' }}>Tarih</th>
+                    <th style={{ width: '120px', textAlign: 'right' }}>İşlemler</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reviews.map((review) => (
+                    <tr key={review.id}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '0.85rem' }}>
+                          <Package size={14} className="muted" /> {productTitle(review.product_id)}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 500 }}>
+                          <User size={13} className="muted" /> {review.author_name || '—'}
+                        </div>
+                        {review.verified_purchase && (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: '0.72rem', color: 'var(--accent-success)', marginTop: 2 }}>
+                            <BadgeCheck size={12} /> Doğrulanmış alıcı
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center' }}>{renderStars(review.rating)}</div>
+                      </td>
+                      <td>
+                        {review.title && <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: 2 }}>{review.title}</div>}
+                        <p
+                          style={{
+                            fontSize: '0.85rem',
+                            lineHeight: '1.5',
+                            color: review.status === 'rejected' ? 'var(--accent-danger)' : 'var(--text-primary)',
+                            textDecoration: review.status === 'rejected' ? 'line-through' : 'none',
+                            maxWidth: '400px',
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {review.body}
+                        </p>
+                        {review.status === 'rejected' && review.moderation_note && (
+                          <div className="muted" style={{ fontSize: '0.74rem', marginTop: 4 }}>
+                            Ret gerekçesi: {review.moderation_note}
+                          </div>
+                        )}
+                        {(review.images?.length || review.pending_photos?.length) ? (
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                            {review.images?.map((url) => (
+                              <a key={url} href={toReachableImageUrl(url)} target="_blank" rel="noreferrer">
+                                <img src={toReachableImageUrl(url)} alt="Yorum fotoğrafı" style={thumbStyle} />
+                              </a>
+                            ))}
+                            {review.pending_photos?.map((ph) => (
+                              <PendingPhoto
+                                key={ph.id}
+                                photo={ph}
+                                busy={photoAction.isPending}
+                                onApprove={() => photoAction.mutate({ id: ph.id, action: 'approve' })}
+                                onReject={() => setRejectPhoto(ph)}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                        <AiModerationBadge mod={review.ai_moderation} />
+                        {review.status === 'submitted' && <SuggestionBadge suggestion={review.suggestion} />}
+                      </td>
+                      <td>
+                        <Badge status={productReviewStatus(review.status)} />
+                      </td>
+                      <td className="muted" style={{ fontSize: '0.82rem' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Calendar size={13} /> {new Date(review.created_at).toLocaleDateString('tr-TR')}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                          {review.status !== 'approved' && (
                             <button
-                              key={idx}
-                              type="button"
-                              onClick={() => setLightbox(img)}
-                              title="Büyüt"
-                              style={{
-                                width: 48,
-                                height: 48,
-                                borderRadius: 'var(--radius-sm)',
-                                overflow: 'hidden',
-                                border: '1px solid var(--border-color)',
-                                padding: 0,
-                                cursor: 'zoom-in',
-                                background: 'var(--bg-tertiary)',
-                                flexShrink: 0,
+                              className="btn btn--secondary btn--icon btn--sm"
+                              style={{ color: 'var(--accent-success)' }}
+                              title="Onayla ve yayınla"
+                              disabled={moderate.isPending}
+                              onClick={() => moderate.mutate({ id: review.id, status: 'approved' })}
+                            >
+                              <Check size={14} />
+                            </button>
+                          )}
+                          {review.status !== 'rejected' && (
+                            <button
+                              className="btn btn--danger btn--icon btn--sm"
+                              title="Reddet"
+                              disabled={moderate.isPending}
+                              onClick={() => {
+                                setNote('')
+                                setRejectTarget(review)
                               }}
                             >
-                              <img
-                                src={toReachableImageUrl(img)}
-                                alt={`Yorum fotoğrafı ${idx + 1}`}
-                                loading="lazy"
-                                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                              />
+                              <XCircle size={14} />
                             </button>
-                          ))}
+                          )}
+                          <button
+                            className="btn btn--danger btn--icon btn--sm"
+                            title="Sil"
+                            disabled={deleteReview.isPending}
+                            onClick={() => setDeleteTarget(review)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         </div>
-                      )}
-                      <AiBadge action={review.aiAction} confidence={review.aiConfidence} reason={review.aiReason} />
-                    </td>
-                    <td>
-                      <Badge
-                        status={
-                          review.status === 'approved'
-                            ? { label: 'Onaylı', variant: 'success' }
-                            : review.status === 'spam'
-                            ? { label: 'Spam', variant: 'danger' }
-                            : { label: 'Beklemede', variant: 'warning' }
-                        }
-                      />
-                    </td>
-                    <td className="muted" style={{ fontSize: '0.82rem' }}>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Calendar size={13} /> {new Date(review.createdAt).toLocaleDateString('tr-TR')}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                        {review.status !== 'approved' && (
-                          <button
-                            className="btn btn--secondary btn--icon btn--sm"
-                            style={{ color: 'var(--accent-success)' }}
-                            title="Onayla"
-                            onClick={() => handleApprove(review.id)}
-                          >
-                            <Check size={14} />
-                          </button>
-                        )}
-                        {review.status !== 'spam' && (
-                          <button
-                            className="btn btn--secondary btn--icon btn--sm"
-                            style={{ color: 'var(--accent-warning)' }}
-                            title="Spam Olarak İşaretle"
-                            onClick={() => handleSpam(review.id)}
-                          >
-                            <AlertTriangle size={14} />
-                          </button>
-                        )}
-                        <button
-                          className="btn btn--danger btn--icon btn--sm"
-                          title="Sil"
-                          onClick={() => handleDelete(review.id)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>
-    </>
-  )
-}
 
-function EmptyState({ icon, title, description }: {
-  icon: React.ReactNode
-  title: string
-  description: string
-}) {
-  return (
-    <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '60px 20px', gap: '16px', textAlign: 'center' }}>
-      <div style={{ width: 64, height: 64, borderRadius: 'var(--radius-md)', background: 'var(--bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-        {icon}
-      </div>
-      <h3 style={{ fontSize: '1.1rem', fontWeight: 600 }}>{title}</h3>
-      <p style={{ color: 'var(--text-tertiary)', maxWidth: 400, fontSize: '0.9rem' }}>{description}</p>
-    </div>
+      {rejectTarget && (
+        <ConfirmDialog
+          title="Yorumu Reddet"
+          message="Yorum vitrinden kalkar; kayıt karar izi olarak saklanır ve gerekirse sonradan onaylanabilir. Ret gerekçesi zorunludur."
+          confirmLabel="Reddet"
+          danger
+          loading={moderate.isPending}
+          onConfirm={() => {
+            if (!note.trim()) {
+              notify('Ret için bir gerekçe yazın.', 'error')
+              return
+            }
+            moderate.mutate({ id: rejectTarget.id, status: 'rejected', note: note.trim() })
+          }}
+          onCancel={() => setRejectTarget(null)}
+        >
+          <div style={{ marginTop: 12 }}>
+            <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-tertiary)', marginBottom: 6 }}>
+              Ret gerekçesi
+            </label>
+            <textarea
+              rows={3}
+              maxLength={1000}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              disabled={moderate.isPending}
+              style={{ width: '100%' }}
+            />
+          </div>
+        </ConfirmDialog>
+      )}
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Yorumu Sil"
+          message="Yorum vitrinden ve ürün puanından kalkar, tüm fotoğrafları kalıcı olarak silinir. Metin reddedilmiş olarak kayıtta kalır; sonradan onaylanırsa fotoğrafsız yayınlanır."
+          confirmLabel="Sil"
+          danger
+          loading={deleteReview.isPending}
+          onConfirm={() => deleteReview.mutate(deleteTarget.id)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+
+      {rejectPhoto && (
+        <ConfirmDialog
+          title="Fotoğrafı Reddet"
+          message="Fotoğraf yorumdan çıkarılır ve dosyası kalıcı olarak silinir. Yorumun metni etkilenmez."
+          confirmLabel="Reddet ve Sil"
+          danger
+          loading={photoAction.isPending}
+          onConfirm={() => photoAction.mutate({ id: rejectPhoto.id, action: 'reject' })}
+          onCancel={() => setRejectPhoto(null)}
+        />
+      )}
+    </>
   )
 }

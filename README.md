@@ -1,73 +1,38 @@
-# React + TypeScript + Vite
+# depremTek Yönetim Paneli (Kontrol Merkezi)
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+depremtek.market pazaryerinin operatör paneli: satıcılar, ürün onayları, moderasyon
+(yorumlar, sorular, mesajlaşmalar), uzman kartları, hizmet/HavarTek talepleri, komisyon,
+kargo tarifesi, sözleşmeler, faturalar, analitik ve ayarlar. Satış operasyonu (ürün ekleme,
+stok, kargolama) satıcı panelindedir (`deprem-market-vendor`).
 
-Currently, two official plugins are available:
+React 19 + TypeScript + Vite ile yazılmış statik bir SPA'dır; tüm veriyi **gobit** arka ucundan
+(`deprem-market-gobit`) alır. Operatör uçları `/admin/v1/marketplace/...`, gobit çekirdek uçları
+`/admin/v1/...` altındadır; giriş `POST /admin/v1/auth/login` ile alınan bearer token'la yapılır.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Ortam değişkenleri
 
-## React Compiler
+`.env.example` dosyasını `.env` olarak kopyalayın. Vite `VITE_*` değerlerini **derleme anında**
+gömer; canlıda Docker build-arg olarak verilir (bkz. `Dockerfile`).
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Değişken | Açıklama |
+|---|---|
+| `VITE_GOBIT_BACKEND_URL` | gobit arka ucunun adresi (varsayılan `http://localhost:9100`). Geliştirmede CORS'a takılmamak için `/gobit` verilebilir; `vite.config.ts` bunu `localhost:9100`'e vekiller. |
+| `VITE_GOBIT_PUBLISHABLE_KEY` | gobit vitrin anahtarı (`pk_…`). Yalnız giriş öncesi şifre sıfırlama uçlarında kullanılır; gizli değildir. |
+| `VITE_STOREFRONT_URL` | Vitrin adresi, bölge önekiyle (ör. `https://depremtek.market/tr`); ürün ve uzman profili bağlantıları için. |
 
-## Expanding the ESLint configuration
+## Komutlar
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install        # bağımlılıklar
+npm run dev        # geliştirme sunucusu
+npm run build      # tip denetimi (tsc -b) + üretim derlemesi → dist/
+npm run lint       # eslint
+npm test           # vitest
+npx tsc -b --noEmit  # yalnız tip denetimi
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Dağıtım
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+`main` dalına her push, `.github/workflows/deploy.yml` ile canlı sunucuya otomatik dağıtılır
+(rsync + sunucuda `docker compose build admin`). Doğrudan `main`'e push etmeyin; dal açıp PR ile
+ilerleyin. Geliştirici notları için `CLAUDE.md`'ye bakın.

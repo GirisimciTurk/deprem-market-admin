@@ -24,15 +24,27 @@ import {
 
 import { Spinner, LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { useToast } from '../../components/ui/toast-context'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
 import { productStatus } from '../../lib/statusLabels'
 import CertificationsManager from './CertificationsManager'
 import { api } from '../../lib/api'
-import { API_BASE, getToken } from '../../lib/auth'
 import { toMajor, toMinor } from '../../lib/format'
-import type { MoneyAmount } from '../../lib/types'
+import {
+  createInventoryFor,
+  fetchStockLocations,
+  itemLevels,
+  readBasePrice,
+  setStock,
+  uploadImages,
+  variantLinks,
+  writeBasePrice,
+  type GobitProduct,
+  type GobitVariant,
+  type InventoryLevel,
+} from './catalog'
 
 type TabType = 'details' | 'physical' | 'gallery' | 'variants' | 'showcase' | 'certifications' | 'i18n'
 
@@ -53,82 +65,60 @@ interface ShowcaseHighlight {
   image: string
 }
 
-interface InvLevel {
-  id: string
-  location_id: string
-  stocked_quantity: number
-}
-interface InvLink {
-  inventory_item_id?: string
-  inventory?: { id?: string; location_levels?: InvLevel[] }
-}
-interface VariantOptionValue {
-  value: string
-  option?: { id?: string; title?: string }
-  option_id?: string
-}
-interface DetailVariant {
-  id: string
-  title?: string
-  sku?: string | null
-  barcode?: string | null
-  manage_inventory?: boolean
-  prices?: MoneyAmount[]
-  inventory_quantity?: number | null
-  inventory_items?: InvLink[]
-  options?: VariantOptionValue[]
+// gobit'te fiyat ve stok varyantın kendisinde değil, bağlı fiyat setinde ve
+// envanter kaleminde durur; ürün okunurken her varyant için birlikte okunur.
+interface VariantInfo {
+  priceSetId: string | null
+  price?: number
+  itemId: string | null
+  levels: InventoryLevel[]
 }
 
-interface ProductOption {
-  id: string
-  title: string
-  values?: { value: string }[]
+interface ProductDetail {
+  product: GobitProduct
+  info: Record<string, VariantInfo>
 }
 
-interface ProductImage {
-  id: string
-  url: string
+async function loadProduct(productId: string): Promise<ProductDetail> {
+  const product = await api.get<GobitProduct>(`/admin/v1/products/${productId}`)
+  const entries = await Promise.all(
+    (product.variants ?? []).map(async (v): Promise<[string, VariantInfo]> => {
+      const links = await variantLinks(v.id).catch(() => ({ price_set_id: null, inventory_item_id: null }))
+      const priceSetId = links.price_set_id ?? null
+      const itemId = links.inventory_item_id ?? null
+      const [price, levels] = await Promise.all([
+        priceSetId ? readBasePrice(priceSetId).catch(() => undefined) : Promise.resolve(undefined),
+        itemId ? itemLevels(itemId).catch(() => [] as InventoryLevel[]) : Promise.resolve([] as InventoryLevel[]),
+      ])
+      return [v.id, { priceSetId, price, itemId, levels }]
+    })
+  )
+  return { product, info: Object.fromEntries(entries) }
 }
 
-interface DetailResponse {
-  product: {
-    id: string
-    title: string
-    description?: string | null
-    handle?: string
-    status?: string
-    thumbnail?: string | null
-    weight?: number | null
-    length?: number | null
-    width?: number | null
-    height?: number | null
-    material?: string | null
-    origin_country?: string | null
-    created_at?: string
-    variants?: DetailVariant[]
-    options?: ProductOption[]
-    images?: ProductImage[]
-    metadata?: Record<string, any> | null
-  }
-}
-
-const DETAIL_FIELDS =
-  'id,title,description,handle,status,thumbnail,weight,length,width,height,material,origin_country,created_at,metadata,*images,*options,*options.values,*variants,*variants.manage_inventory,*variants.sku,*variants.barcode,*variants.prices,*variants.options,*variants.options.option,*variants.inventory_items,*variants.inventory_items.inventory,*variants.inventory_items.inventory.location_levels'
-
-function tryPriceAmount(prices?: MoneyAmount[]): number | undefined {
-  return prices?.find((p) => p.currency_code?.toLowerCase() === 'try')?.amount ?? prices?.[0]?.amount
-}
-
-function firstLevel(variant: DetailVariant, targetLocationId?: string): { inventoryItemId?: string; level?: InvLevel } {
-  const link = variant.inventory_items?.[0]
-  const inventoryItemId = link?.inventory_item_id ?? link?.inventory?.id
-  const levels = link?.inventory?.location_levels ?? []
-  
-  const level = targetLocationId 
+function firstLevel(info: VariantInfo | undefined, targetLocationId?: string): InventoryLevel | undefined {
+  const levels = info?.levels ?? []
+  return targetLocationId
     ? levels.find((l) => l.location_id === targetLocationId) || levels[0]
     : levels[0]
+}
 
-  return { inventoryItemId, level }
+/** Bu ekranın metadata'da okuyup yazdığı anahtarlar. */
+interface EditableMetadata {
+  critical_threshold?: number | string
+  free_shipping?: boolean
+  shipping_fee?: number | string
+  i18n?: { en?: { title?: string; description?: string } }
+  tagline?: string
+  video_url?: string
+  features?: ShowcaseFeature[]
+  specs?: ShowcaseSpec[]
+  highlights?: ShowcaseHighlight[]
+}
+
+const sellerIdOf = (p?: GobitProduct) => {
+  const id = p?.metadata?.depremtek_seller_id
+  return typeof id === 'string' && id ? id : null
 }
 
 export default function ProductEdit() {
@@ -188,75 +178,75 @@ export default function ProductEdit() {
 
   // Variants drafts state
   const [variantDrafts, setVariantDrafts] = useState<Record<string, { price: string; stock: string; sku: string; barcode: string }>>({})
+  const [deletingVariant, setDeletingVariant] = useState<GobitVariant | null>(null)
 
   // Load stock locations
-  const { data: locationsData } = useQuery({
-    queryKey: ['stock-locations'],
-    queryFn: async () => {
-      return await api.get<{ stock_locations: { id: string; name: string }[] }>('/admin/stock-locations')
-    },
+  const { data: locations } = useQuery({
+    queryKey: ['catalog-stock-locations'],
+    queryFn: fetchStockLocations,
   })
 
   // Load product data
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['product', productId],
     queryFn: async () => {
-      const response = await api.get<DetailResponse>(`/admin/products/${productId}`, { fields: DETAIL_FIELDS })
-      if (response?.product) {
-        // Initialize general form
-        setGeneralForm({
-          title: response.product.title || '',
-          handle: response.product.handle || '',
-          description: response.product.description || '',
-          status: response.product.status || 'draft',
-          thumbnail: response.product.thumbnail || '',
-        })
+      const response = await loadProduct(productId!)
+      const p = response.product
+      const metadata = (p.metadata ?? {}) as EditableMetadata
+      // Initialize general form
+      setGeneralForm({
+        title: p.title || '',
+        handle: p.handle || '',
+        description: p.description || '',
+        status: p.status || 'draft',
+        thumbnail: p.thumbnail || '',
+      })
 
-        // Initialize physical form
-        setPhysicalForm({
-          material: response.product.material || '',
-          origin_country: response.product.origin_country || '',
-          weight: response.product.weight || 0,
-          length: response.product.length || 0,
-          width: response.product.width || 0,
-          height: response.product.height || 0,
-          critical_threshold: Number(response.product.metadata?.critical_threshold) || 10,
-          free_shipping: response.product.metadata?.free_shipping === true,
-          shipping_fee: Number(response.product.metadata?.shipping_fee) || 0,
-        })
+      // Initialize physical form
+      setPhysicalForm({
+        material: p.material || '',
+        origin_country: p.origin_country || '',
+        weight: p.weight || 0,
+        length: p.length || 0,
+        width: p.width || 0,
+        height: p.height || 0,
+        critical_threshold: Number(metadata.critical_threshold) || 10,
+        free_shipping: metadata.free_shipping === true,
+        shipping_fee: Number(metadata.shipping_fee) || 0,
+      })
 
-        // Initialize EN translations (metadata.i18n.en)
-        const en = (response.product.metadata?.i18n as any)?.en || {}
-        setI18nForm({ en_title: en.title || '', en_description: en.description || '' })
+      // Initialize EN translations (metadata.i18n.en)
+      const en = metadata.i18n?.en || {}
+      setI18nForm({ en_title: en.title || '', en_description: en.description || '' })
 
-        // Initialize gallery images
-        setGalleryImages(response.product.images?.map((img) => img.url) || [])
+      // Initialize gallery images (rank sırasıyla)
+      setGalleryImages([...(p.images ?? [])].sort((a, b) => a.rank - b.rank).map((img) => img.url))
 
-        // Initialize showcase metadata
-        const metadata = response.product.metadata || {}
-        setShowcaseForm({
-          tagline: metadata.tagline || '',
-          video_url: metadata.video_url || '',
-        })
-        setShowcaseFeatures(metadata.features || [])
-        setShowcaseSpecs(metadata.specs || [])
-        setShowcaseHighlights(metadata.highlights || [])
-      }
+      // Initialize showcase metadata
+      setShowcaseForm({
+        tagline: metadata.tagline || '',
+        video_url: metadata.video_url || '',
+      })
+      setShowcaseFeatures(metadata.features || [])
+      setShowcaseSpecs(metadata.specs || [])
+      setShowcaseHighlights(metadata.highlights || [])
+      setVariantDrafts({})
       return response
     },
     enabled: !!productId,
   })
 
   const product = data?.product
+  const variantInfo = data?.info
   const variants = useMemo(() => product?.variants ?? [], [product])
   const productOptions = useMemo(() => product?.options ?? [], [product])
-  // Tek-varyantlı ürünlerde gizli "Default" seçeneği vardır; gerçek seçenek sayılmaz.
+  // Tek-varyantlı ürünlerde gizli "Default" seçeneği olabilir; gerçek seçenek sayılmaz.
   const realOptions = useMemo(
     () => productOptions.filter((o) => o.title?.toLowerCase() !== 'default'),
     [productOptions]
   )
 
-  const defaultLocationId = locationsData?.stock_locations?.[0]?.id
+  const defaultLocationId = locations?.[0]?.id
 
   // Yeni varyant ekleme formu
   const [showAddVariant, setShowAddVariant] = useState(false)
@@ -270,17 +260,15 @@ export default function ProductEdit() {
   }>({ optionValues: {}, price: '', stock: '', sku: '', barcode: '', manageInventory: true })
 
   // Get drafts state for variants
-  const getVariantDraft = (v: DetailVariant) => {
+  const getVariantDraft = (v: GobitVariant) => {
     const existing = variantDrafts[v.id]
     if (existing) return existing
-    const price = tryPriceAmount(v.prices)
-    const { level } = firstLevel(v, defaultLocationId)
-    const allLevels = v.inventory_items?.[0]?.inventory?.location_levels ?? []
-    const totalStockVal = allLevels.reduce((s: number, l: any) => s + (l.stocked_quantity ?? 0), 0)
+    const info = variantInfo?.[v.id]
+    const level = firstLevel(info, defaultLocationId)
 
     return {
-      price: price !== undefined ? String(toMajor(price)) : '',
-      stock: level ? String(level.stocked_quantity) : String(totalStockVal),
+      price: info?.price !== undefined ? String(toMajor(info.price)) : '',
+      stock: level ? String(level.stocked_quantity) : '0',
       sku: v.sku || '',
       barcode: v.barcode || '',
     }
@@ -297,15 +285,18 @@ export default function ProductEdit() {
     }))
   }
 
+  const invalidateProduct = () => {
+    queryClient.invalidateQueries({ queryKey: ['product', productId] })
+    queryClient.invalidateQueries({ queryKey: ['products'] })
+  }
+
   // Global details and showcase update mutation
   const updateProductMutation = useMutation({
     mutationFn: async () => {
-      // 1. Prepare images format for Medusa API
-      const imagesPayload = galleryImages.map((url) => ({ url }))
-
-      // 2. Prepare metadata format
+      if (!product) return
+      // 1. Metadata: gobit metadata'yı bütün olarak yazar, okunan değerle birleştir.
       const metadataPayload = {
-        ...(product?.metadata || {}),
+        ...(product.metadata || {}),
         tagline: showcaseForm.tagline,
         video_url: showcaseForm.video_url,
         features: showcaseFeatures,
@@ -318,7 +309,7 @@ export default function ProductEdit() {
         // İngilizce çeviri (storefront locale=en ise overlay eder). Boşsa alanlar
         // yine de yazılır; storefront boş başlığı yok sayıp tr'ye düşer.
         i18n: {
-          ...((product?.metadata?.i18n as any) || {}),
+          ...((product.metadata?.i18n as Record<string, unknown>) || {}),
           en: {
             title: i18nForm.en_title.trim(),
             description: i18nForm.en_description.trim(),
@@ -326,84 +317,98 @@ export default function ProductEdit() {
         },
       }
 
-      await api.post(`/admin/products/${productId}`, {
+      // 2. Ürünün kendi alanları. Ölçüler gobit'te pozitif tam sayıdır; 0 gönderilmez.
+      const positive = (n: number) => (Number(n) > 0 ? Math.round(Number(n)) : undefined)
+      const statusChanged = generalForm.status !== product.status
+      const sellerOwned = !!sellerIdOf(product)
+      await api.patch(`/admin/v1/products/${productId}`, {
         title: generalForm.title,
-        handle: generalForm.handle || undefined,
+        handle: generalForm.handle.trim() || undefined,
         description: generalForm.description,
-        status: generalForm.status,
-        thumbnail: generalForm.thumbnail || null,
-        
-        // Physical fields
-        material: physicalForm.material || null,
-        origin_country: physicalForm.origin_country || null,
-        weight: Number(physicalForm.weight) || 0,
-        length: Number(physicalForm.length) || null,
-        width: Number(physicalForm.width) || null,
-        height: Number(physicalForm.height) || null,
-
-        // Media gallery
-        images: imagesPayload,
-
-        // Custom showcase metadata
+        thumbnail: generalForm.thumbnail,
+        material: physicalForm.material,
+        origin_country: physicalForm.origin_country,
+        weight: positive(physicalForm.weight),
+        length: positive(physicalForm.length),
+        width: positive(physicalForm.width),
+        height: positive(physicalForm.height),
         metadata: metadataPayload,
+        // Satıcı ürününün yayın durumu onay kuyruğundan değişir (aşağıda).
+        ...(statusChanged && !sellerOwned ? { status: generalForm.status } : {}),
       })
+
+      // 3. Galeri: gobit görselleri tek tek ekler/siler; sıra rank'tır.
+      const current = product.images ?? []
+      for (const img of current) {
+        if (!galleryImages.includes(img.url)) {
+          await api.delete(`/admin/v1/products/${productId}/images/${img.id}`)
+        }
+      }
+      for (const [rank, url] of galleryImages.entries()) {
+        const existing = current.find((img) => img.url === url)
+        if (!existing) {
+          await api.post(`/admin/v1/products/${productId}/images`, { url, rank })
+        } else if (existing.rank !== rank) {
+          await api.patch(`/admin/v1/products/${productId}/images/${existing.id}`, { rank })
+        }
+      }
+
+      // 4. Satıcı ürünü: yayına alma / kaldırma pazaryeri onayından geçer (satıcıya bildirim gider).
+      if (statusChanged && sellerOwned) {
+        await api.post(`/admin/v1/marketplace/product-approvals/${productId}`, {
+          action: generalForm.status === 'published' ? 'publish' : 'reject',
+          ...(generalForm.status === 'published' ? {} : { reason: 'Ürün operatör tarafından yayından kaldırıldı.' }),
+        })
+      }
     },
     onSuccess: () => {
       notify('Ürün ayarları başarıyla kaydedildi.')
-      queryClient.invalidateQueries({ queryKey: ['product', productId] })
-      queryClient.invalidateQueries({ queryKey: ['products'] })
+      invalidateProduct()
+      queryClient.invalidateQueries({ queryKey: ['product-approvals'] })
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      notify(e.message, 'error')
+      invalidateProduct()
+    },
   })
 
   // Variants update mutation
   const saveVariantMutation = useMutation({
-    mutationFn: async (variant: DetailVariant) => {
+    mutationFn: async (variant: GobitVariant) => {
       const draft = getVariantDraft(variant)
+      const info = variantInfo?.[variant.id]
       const newPrice = parseFloat(draft.price)
       const newStock = parseInt(draft.stock, 10)
+      const sku = draft.sku.trim()
 
-      const updateData: any = {
-        sku: draft.sku || null,
-        barcode: draft.barcode || null,
-      }
+      await api.patch(`/admin/v1/variants/${variant.id}`, {
+        ...(sku ? { sku } : {}),
+        barcode: draft.barcode.trim(),
+      })
 
       if (!Number.isNaN(newPrice)) {
-        const others = (variant.prices ?? []).filter((p) => p.currency_code?.toLowerCase() !== 'try')
-        updateData.prices = [
-          ...others.map((p) => ({ amount: p.amount, currency_code: p.currency_code })),
-          { amount: toMinor(newPrice), currency_code: 'try' },
-        ]
+        await writeBasePrice(variant.id, info?.priceSetId, toMinor(newPrice))
       }
 
-      await api.post(`/admin/products/${productId}/variants/${variant.id}`, updateData)
-
       if (variant.manage_inventory && !Number.isNaN(newStock) && defaultLocationId) {
-        const { inventoryItemId, level } = firstLevel(variant, defaultLocationId)
-        if (inventoryItemId) {
-          if (level) {
-            await api.post(`/admin/inventory-items/${inventoryItemId}/location-levels/${level.location_id}`, {
-              stocked_quantity: newStock,
-            })
-          } else {
-            await api.post(`/admin/inventory-items/${inventoryItemId}/location-levels`, {
-              location_id: defaultLocationId,
-              stocked_quantity: newStock,
-            })
-          }
+        let itemId = info?.itemId ?? null
+        if (!itemId) {
+          if (!sku) throw new Error('Stok yazmak için önce bir SKU girin.')
+          itemId = await createInventoryFor(variant.id, sku, variant.title)
         }
+        const level = firstLevel(info, defaultLocationId)
+        await setStock(itemId, level?.location_id ?? defaultLocationId, newStock)
       }
     },
     onSuccess: () => {
       notify('Varyant detayları ve envanter kaydedildi.')
-      queryClient.invalidateQueries({ queryKey: ['product', productId] })
-      queryClient.invalidateQueries({ queryKey: ['products'] })
+      invalidateProduct()
     },
     onError: (e: Error) => notify(e.message, 'error'),
   })
 
   // Yeni varyant ekleme: gerekirse önce seçeneğe yeni değer ekler, sonra varyant
-  // oluşturur, ardından stok seviyesini ayarlar.
+  // oluşturur, ardından fiyat setini ve stok seviyesini yazar.
   const addVariantMutation = useMutation({
     mutationFn: async () => {
       if (realOptions.length === 0) {
@@ -416,13 +421,12 @@ export default function ProductEdit() {
         optionMap[o.title] = val
       }
 
-      // Yeni (mevcut olmayan) seçenek değerlerini önce option'a ekle.
+      // Yeni (mevcut olmayan) seçenek değerlerini önce seçeneğe ekle.
       for (const o of realOptions) {
         const existing = (o.values ?? []).map((v) => v.value)
         const val = optionMap[o.title]
         if (!existing.includes(val)) {
-          await api.post(`/admin/products/${productId}/options/${o.id}`, {
-            title: o.title,
+          await api.patch(`/admin/v1/marketplace/products/${productId}/options/${o.id}`, {
             values: [...existing, val],
           })
         }
@@ -430,54 +434,47 @@ export default function ProductEdit() {
 
       const price = parseFloat(newVariant.price)
       const newTitle = Object.values(optionMap).join(' / ') || 'Varyant'
-      await api.post(`/admin/products/${productId}/variants`, {
+      const sku =
+        newVariant.sku.trim() ||
+        (newVariant.manageInventory ? `DT-ADM-${Date.now().toString(36).toUpperCase()}` : '')
+      const created = await api.post<GobitVariant>(`/admin/v1/products/${productId}/variants`, {
         title: newTitle,
-        sku: newVariant.sku.trim() || undefined,
+        sku: sku || undefined,
         barcode: newVariant.barcode.trim() || undefined,
         manage_inventory: newVariant.manageInventory,
         options: optionMap,
-        prices: Number.isNaN(price) ? [] : [{ amount: toMinor(price), currency_code: 'try' }],
       })
 
-      // Stok: yeni varyantın envanter kalemini bulup seviye aç.
-      const n = parseInt(newVariant.stock, 10)
-      if (newVariant.manageInventory && !Number.isNaN(n) && defaultLocationId) {
-        const detail = await api.get<DetailResponse>(`/admin/products/${productId}`, {
-          fields: '*variants,*variants.sku,*variants.title,*variants.inventory_items',
-        })
-        const match = (detail.product.variants ?? []).find((v) =>
-          newVariant.sku.trim() ? v.sku === newVariant.sku.trim() : v.title === newTitle
-        )
-        const iid = match?.inventory_items?.[0]?.inventory_item_id
-        if (iid) {
-          await api
-            .post(`/admin/inventory-items/${iid}/location-levels`, {
-              location_id: defaultLocationId,
-              stocked_quantity: n,
-            })
-            .catch(() => {})
-        }
+      if (!Number.isNaN(price)) await writeBasePrice(created.id, null, toMinor(price))
+
+      // Stok: yeni varyanta envanter kalemi açıp seviye yaz.
+      if (newVariant.manageInventory && sku) {
+        const itemId = await createInventoryFor(created.id, sku, newTitle)
+        const n = parseInt(newVariant.stock, 10)
+        if (!Number.isNaN(n) && defaultLocationId) await setStock(itemId, defaultLocationId, n)
       }
     },
     onSuccess: () => {
       notify('Yeni varyant eklendi.')
       setShowAddVariant(false)
       setNewVariant({ optionValues: {}, price: '', stock: '', sku: '', barcode: '', manageInventory: true })
-      queryClient.invalidateQueries({ queryKey: ['product', productId] })
-      queryClient.invalidateQueries({ queryKey: ['products'] })
+      invalidateProduct()
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) => {
+      notify(e.message, 'error')
+      invalidateProduct()
+    },
   })
 
   // Varyant silme (son varyant silinemez — ürün en az bir varyant ister).
   const deleteVariantMutation = useMutation({
     mutationFn: async (variantId: string) => {
-      await api.delete(`/admin/products/${productId}/variants/${variantId}`)
+      await api.delete(`/admin/v1/variants/${variantId}`)
     },
     onSuccess: () => {
       notify('Varyant silindi.')
-      queryClient.invalidateQueries({ queryKey: ['product', productId] })
-      queryClient.invalidateQueries({ queryKey: ['products'] })
+      setDeletingVariant(null)
+      invalidateProduct()
     },
     onError: (e: Error) => notify(e.message, 'error'),
   })
@@ -506,33 +503,13 @@ export default function ProductEdit() {
 
     setIsUploading(true)
     try {
-      const token = getToken()
-      const formData = new FormData()
-      for (let i = 0; i < files.length; i++) {
-        formData.append('files', files[i])
-      }
-
-      const res = await fetch(`${API_BASE}/admin/uploads`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-        body: formData,
-      })
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => null)
-        throw new Error(errData?.message || `Yükleme başarısız (HTTP ${res.status})`)
-      }
-
-      const data = await res.json() as { files?: { url: string; key: string }[] }
-      if (data.files && data.files.length > 0) {
-        const urls = data.files.map((f) => f.url)
+      const urls = await uploadImages(files)
+      if (urls.length > 0) {
         setGalleryImages((prev) => [...prev, ...urls])
-        notify(`${urls.length} adet görsel başarıyla yüklendi ve WebP'ye dönüştürüldü. (Kaydet butonuna basmayı unutmayın)`)
+        notify(`${urls.length} adet görsel yüklendi. (Kaydet butonuna basmayı unutmayın)`)
       }
-    } catch (err: any) {
-      notify(err.message || 'Görsel yüklenirken bir hata oluştu.', 'error')
+    } catch (err) {
+      notify((err as Error).message || 'Görsel yüklenirken bir hata oluştu.', 'error')
     } finally {
       setIsUploading(false)
       e.target.value = ''
@@ -762,24 +739,16 @@ export default function ProductEdit() {
                             if (!files || files.length === 0) return
                             setIsUploading(true)
                             try {
-                              const token = getToken()
-                              const formData = new FormData()
-                              formData.append('files', files[0])
-                              const res = await fetch(`${API_BASE}/admin/uploads`, {
-                                method: 'POST',
-                                headers: { Authorization: `Bearer ${token}` },
-                                body: formData,
-                              })
-                              if (!res.ok) throw new Error('Yükleme başarısız')
-                              const data = await res.json()
-                              if (data.files?.[0]?.url) {
-                                setGeneralForm({ ...generalForm, thumbnail: data.files[0].url })
-                                notify("Ana görsel başarıyla yüklendi ve WebP'ye dönüştürüldü.")
+                              const [url] = await uploadImages([files[0]])
+                              if (url) {
+                                setGeneralForm({ ...generalForm, thumbnail: url })
+                                notify('Ana görsel yüklendi.')
                               }
-                            } catch {
-                              notify('Görsel yüklenirken bir hata oluştu.', 'error')
+                            } catch (err) {
+                              notify((err as Error).message || 'Görsel yüklenirken bir hata oluştu.', 'error')
                             } finally {
                               setIsUploading(false)
+                              e.target.value = ''
                             }
                           }}
                           style={{
@@ -990,7 +959,7 @@ export default function ProductEdit() {
                         <>
                           <Spinner size={24} />
                           <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                            Görseller WebP formatına dönüştürülüyor...
+                            Görseller yükleniyor...
                           </div>
                         </>
                       ) : (
@@ -1001,7 +970,7 @@ export default function ProductEdit() {
                               Bilgisayardan Görsel Seç
                             </div>
                             <div className="muted" style={{ fontSize: '0.74rem', marginTop: 4 }}>
-                              Birden fazla dosya seçebilirsiniz. Otomatik olarak WebP'ye optimize edilir.
+                              Birden fazla dosya seçebilirsiniz.
                             </div>
                           </div>
                         </>
@@ -1139,9 +1108,7 @@ export default function ProductEdit() {
                                 notify('Ürünün en az bir varyantı olmalı; son varyant silinemez.', 'warning')
                                 return
                               }
-                              if (window.confirm(`"${v.title || 'Varyant'}" silinsin mi? Bu işlem geri alınamaz.`)) {
-                                deleteVariantMutation.mutate(v.id)
-                              }
+                              setDeletingVariant(v)
                             }}
                           >
                             <Trash2 size={15} /> Sil
@@ -1563,6 +1530,18 @@ export default function ProductEdit() {
           </div>
         )}
       </div>
+
+      {deletingVariant && (
+        <ConfirmDialog
+          title="Varyantı sil"
+          message={`"${deletingVariant.title || 'Varyant'}" silinsin mi? Bu işlem geri alınamaz.`}
+          confirmLabel="Sil"
+          danger
+          loading={deleteVariantMutation.isPending}
+          onConfirm={() => deleteVariantMutation.mutate(deletingVariant.id)}
+          onCancel={() => setDeletingVariant(null)}
+        />
+      )}
     </>
   )
 }

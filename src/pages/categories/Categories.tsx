@@ -9,25 +9,9 @@ import { LoadingState, Spinner } from '../../components/ui/Spinner'
 import { EmptyState, ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
-import { api } from '../../lib/api'
-
-interface Category {
-  id: string
-  name: string
-  handle?: string
-  description?: string | null
-  is_active?: boolean
-  rank?: number
-  parent_category_id?: string | null
-  parent_category?: { id: string; name: string } | null
-}
-interface ListResponse {
-  product_categories: Category[]
-  count: number
-}
-
-const FIELDS =
-  'id,name,handle,description,is_active,rank,parent_category_id,parent_category.name'
+import { api, ApiError } from '../../lib/api'
+import { fetchAllCategories, type Category } from '../products/catalog'
+import { VatSyncButton } from './VatSyncDialog'
 
 // Kategorileri üstlerine göre gruplar (rank + Türkçe ada göre sıralı).
 // Üstü listede olmayanlar kök gibi gösterilir (sayfalama vb. durumunda kaybolmasın).
@@ -35,7 +19,7 @@ function buildChildrenMap(categories: Category[]): Map<string | null, Category[]
   const ids = new Set(categories.map((c) => c.id))
   const byParent = new Map<string | null, Category[]>()
   for (const c of categories) {
-    const p = c.parent_category_id && ids.has(c.parent_category_id) ? c.parent_category_id : null
+    const p = c.parent_id && ids.has(c.parent_id) ? c.parent_id : null
     byParent.set(p, [...(byParent.get(p) ?? []), c])
   }
   const sortFn = (a: Category, b: Category) =>
@@ -75,11 +59,11 @@ export default function Categories() {
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['admin-categories'],
-    queryFn: () =>
-      api.get<ListResponse>('/admin/product-categories', { limit: 200, fields: FIELDS }),
+    queryFn: fetchAllCategories,
   })
 
-  const all = data?.product_categories ?? []
+  const all = useMemo(() => data ?? [], [data])
+  const nameById = useMemo(() => new Map(all.map((c) => [c.id, c.name])), [all])
   const filtered = useMemo(() => {
     const q = debounced.trim().toLowerCase()
     if (!q) return all
@@ -121,29 +105,38 @@ export default function Categories() {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['admin-categories'] })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/product-categories/${id}`),
+    mutationFn: (id: string) => api.delete(`/admin/v1/product-categories/${id}`),
     onSuccess: () => {
       notify('Kategori silindi.')
       invalidate()
       setDeleting(null)
     },
-    onError: (e: Error) => notify(e.message, 'error'),
+    onError: (e: Error) =>
+      notify(
+        e instanceof ApiError && e.status === 409
+          ? 'Alt kategorisi olan kategori silinemez; önce alt kategorileri taşıyın veya silin.'
+          : e.message,
+        'error'
+      ),
   })
 
   // Bir kategorinin "etkin üstü": üstü listede yoksa kök gibi davranır
   // (buildChildrenMap ile aynı mantık — kardeşler doğru gruplansın).
   const idSet = useMemo(() => new Set(all.map((c) => c.id)), [all])
   const effectiveParentId = (c: Category): string | null =>
-    c.parent_category_id && idSet.has(c.parent_category_id) ? c.parent_category_id : null
+    c.parent_id && idSet.has(c.parent_id) ? c.parent_id : null
 
-  // Aynı üst kategori altındaki kardeşleri yeniden sıralar. Medusa rank'ı
-  // "bu konuma taşı" olarak işler: tek bir kategorinin rank'ını komşusunun
-  // rank'ına ayarlamak, aradaki kardeşi (rerankAllSiblings) otomatik kaydırır.
-  // Bu yüzden bir komşuyla takas için TEK update yeterli. Değişiklik anında
-  // görünsün diye önbellek iyimser güncellenir; hata olursa geri alınır.
+  // Aynı üst kategori altındaki kardeşleri yeniden sıralar. gobit rank'ı düz
+  // bir sayı olarak yazar (kardeşleri kaydırmaz) ve eşit rank'lar olabilir; bu
+  // yüzden yeni sıradaki her kardeşe konumunu rank olarak yazarız — yalnız
+  // rank'ı değişenleri. Değişiklik anında görünsün diye önbellek iyimser
+  // güncellenir; hata olursa liste tazelenir.
   const reorderMutation = useMutation({
-    mutationFn: (u: { id: string; rank: number }) =>
-      api.post(`/admin/product-categories/${u.id}`, { rank: u.rank }),
+    mutationFn: async (updates: { id: string; rank: number }[]) => {
+      for (const u of updates) {
+        await api.patch(`/admin/v1/product-categories/${u.id}`, { rank: u.rank })
+      }
+    },
     onError: (e: Error) => {
       notify(e.message || 'Sıralama kaydedilemedi.', 'error')
       invalidate()
@@ -158,27 +151,17 @@ export default function Categories() {
     const target = idx + dir
     if (idx < 0 || target < 0 || target >= siblings.length) return
 
-    const neighbor = siblings[target]
-    const cRank = c.rank ?? idx
-    const nRank = neighbor.rank ?? target
-    if (cRank === nRank) return // eşit rank (nadir) — takas görünür değişiklik yapmaz
+    const order = [...siblings]
+    ;[order[idx], order[target]] = [order[target], order[idx]]
+    const ranks = new Map(order.map((s, i) => [s.id, i]))
+    const updates = order.filter((s, i) => s.rank !== i).map((s) => ({ id: s.id, rank: ranks.get(s.id)! }))
+    if (updates.length === 0) return
 
-    // İyimser: iki komşunun rank'ını yer değiştir (Medusa update'te aynısını yapar).
-    queryClient.setQueryData<ListResponse>(['admin-categories'], (old) =>
-      old
-        ? {
-            ...old,
-            product_categories: old.product_categories.map((pc) =>
-              pc.id === c.id
-                ? { ...pc, rank: nRank }
-                : pc.id === neighbor.id
-                  ? { ...pc, rank: cRank }
-                  : pc
-            ),
-          }
-        : old
+    // İyimser: kardeşlerin yeni rank'larını önbelleğe yaz.
+    queryClient.setQueryData<Category[]>(['admin-categories'], (old) =>
+      old?.map((pc) => (ranks.has(pc.id) ? { ...pc, rank: ranks.get(pc.id)! } : pc))
     )
-    reorderMutation.mutate({ id: c.id, rank: nRank })
+    reorderMutation.mutate(updates)
   }
 
   return (
@@ -188,9 +171,12 @@ export default function Categories() {
         subtitle="Ürün kategorilerini oluşturun, düzenleyin ve listeleyin"
         sticky
         actions={
-          <button className="btn btn--primary" onClick={() => setCreating(true)}>
-            <Plus size={16} /> Yeni Kategori
-          </button>
+          <>
+            <VatSyncButton />
+            <button className="btn btn--primary" onClick={() => setCreating(true)}>
+              <Plus size={16} /> Yeni Kategori
+            </button>
+          </>
         }
       />
       <div style={{ padding: 24 }}>
@@ -270,7 +256,7 @@ export default function Categories() {
                         </div>
                       </div>
                     </td>
-                    <td>{c.parent_category?.name || <span style={{ color: 'var(--text-tertiary)' }}>—</span>}</td>
+                    <td>{(c.parent_id && nameById.get(c.parent_id)) || <span style={{ color: 'var(--text-tertiary)' }}>—</span>}</td>
                     <td>
                       <Badge
                         status={
@@ -365,7 +351,7 @@ function CategoryFormModal({ category, allCategories, onClose, onSaved }: FormMo
   const { notify } = useToast()
   const isEdit = !!category
   const [name, setName] = useState(category?.name ?? '')
-  const [parentId, setParentId] = useState(category?.parent_category_id ?? '')
+  const [parentId, setParentId] = useState(category?.parent_id ?? '')
   const [description, setDescription] = useState(category?.description ?? '')
   const [isActive, setIsActive] = useState(category?.is_active !== false)
 
@@ -377,15 +363,21 @@ function CategoryFormModal({ category, allCategories, onClose, onSaved }: FormMo
 
   const mutation = useMutation({
     mutationFn: () => {
-      const body: Record<string, unknown> = {
+      if (isEdit) {
+        // Üstü kaldırmak gobit'te ayrı bir bayraktır (clear_parent).
+        return api.patch(`/admin/v1/product-categories/${category!.id}`, {
+          name: name.trim(),
+          description: description.trim(),
+          is_active: isActive,
+          ...(parentId ? { parent_id: parentId } : { clear_parent: true }),
+        })
+      }
+      return api.post('/admin/v1/product-categories', {
         name: name.trim(),
         description: description.trim() || undefined,
         is_active: isActive,
-        parent_category_id: parentId || null,
-      }
-      return isEdit
-        ? api.post(`/admin/product-categories/${category!.id}`, body)
-        : api.post('/admin/product-categories', body)
+        parent_id: parentId || undefined,
+      })
     },
     onSuccess: () => {
       notify(isEdit ? 'Kategori güncellendi.' : 'Kategori oluşturuldu.', 'success')

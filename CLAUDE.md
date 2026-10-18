@@ -32,15 +32,16 @@ Bu panel tek başına çalışmaz. Kardeş repolar (`../` altında):
 
 | Repo | Rol |
 |---|---|
-| `deprem-market-backend` | Medusa v2 — tüm iş mantığı, `/admin/*` ve `/vendors/*` uçları |
-| `deprem-market-vendor` | Satıcı paneli (ürün ekleme/düzenleme, sipariş, stok) |
-| `deprem-market-storefront` | Next.js müşteri vitrini |
+| `deprem-market-gobit` | **gobit** (Go) arka ucu — gobit çekirdeği (`github.com/bdrtr/gobit`) + pazaryerine özel `dtm/` modülü. Tüm iş mantığı burada |
+| `deprem-market-vendor` | Satıcı paneli (ürün ekleme/düzenleme, sipariş, stok) — `/admin/v1/vendor/*` uçları |
+| `deprem-market-storefront` | Next.js müşteri vitrini — `/store/v1/*` uçları |
 | `deprem-market-admin` | **bu repo** — kontrol merkezi |
 
-Bir özellik çoğu zaman backend + en az bir panel birlikte değişmeyi gerektirir. Backend'in
-entegrasyon testleri gerçek Postgres'e karşı koşar (`deprem-market-backend`'de
-`npm run test:integration:http`, `deprem-market-test-pg` container'ı gerekir) ve panel
-davranışını doğrulamanın en güvenilir yoludur.
+Bir özellik çoğu zaman arka uç + en az bir panel birlikte değişmeyi gerektirir. Uçların tanımı
+`deprem-market-gobit/dtm/` altındadır (`routes.go` ve `*_routes.go`); gobit çekirdek uçları
+(ürün, sipariş, müşteri, promosyon, stok konumu, yükleme …) kütüphanenin
+`internal/modules/*/api/` paketlerindedir. Arka ucun uçtan uca testleri `deprem-market-gobit/e2e/`
+altındadır ve panel davranışını doğrulamanın en güvenilir yoludur.
 
 **Sorumluluk sınırı** (`Sidebar.tsx:44-46`): admin = gözetim, moderasyon, yapılandırma, ödeme.
 Satış operasyonu (ürün oluşturma, stok, kargo) satıcı paneline aittir. Bu yüzden `/inventory` ve
@@ -49,21 +50,38 @@ Satış operasyonu (ürün oluşturma, stok, kargo) satıcı paneline aittir. Bu
 ## Mimari
 
 ### API katmanı
-`src/lib/api.ts` — axios yok, ~90 satırlık `fetch` sarmalayıcı. `api.get/post/put/delete`.
+`src/lib/api.ts` — axios yok, küçük bir `fetch` sarmalayıcı. Taban adres `VITE_GOBIT_BACKEND_URL`
+(`auth.ts`'teki `API_BASE`). Yöntemler: `api.get(path, params)`, `post(path, body)`, `put`, `patch`,
+`delete(path, params?)`, `upload(path, FormData)`.
 
-- **Yalnız `get` params alır**; `post`/`put` sadece body alır, `delete` hiçbiri. POST'ta query
-  string gerekiyorsa endpoint string'ine elle ekle.
-- Params serileştirmede `undefined` **ve boş string** düşürülür (`api.ts:20-27`) — sayfaların
-  `q: search || undefined` yazmasının sebebi bu. `null` düşmez, `"null"` olarak gider.
-- Hatalar tek `ApiError` (`message`, `status`). **`status: 0` = sunucuya hiç ulaşılamadı.**
-- **401 global ve imperatif** (`api.ts:46-53`): token silinir, `window.location.href = '/login'`
-  ile tam sayfa yönlenir. react-query interceptor'ı veya refresh-token akışı yoktur.
-- `204`/boş gövde `undefined as T` döner — void uçlarda `T` yalan söyler.
+- gobit her başarılı yanıtı `{"data": …}` zarfıyla döner; **sarmalayıcı zarfı açar**, yani
+  `api.get<T>` doğrudan yükü verir. Sayfalı listeler çoğunlukla `Page<T> = {items, total}` döner ve
+  `limit`/`offset` alır (`api.ts`'ten `type Page` olarak import edilir). Bazı uçlar düz dizi döner
+  (ör. bildirimler) — ucun kendisine bak.
+- Params serileştirmede `undefined`, `null` **ve boş string** düşürülür — sayfaların
+  `q: search || undefined` yazmasının sebebi bu. Dizi değerler tekrarlı anahtar olarak gider.
+- Hatalar tek `ApiError` (`message`, `status`, `code`): gobit'in `{"error": {code, message}}`
+  gövdesinden üretilir, sık durumlar (403, 404, 409, 429, 503) Türkçe cümleye çevrilir.
+  **`status: 0` = sunucuya hiç ulaşılamadı.**
+- **Geçersiz girdi 422**'dir; gövdeler katı çözülür — ucun kabul etmediği bir alan göndermek de 422
+  verir. Yalnız ucun beklediği alanları gönder.
+- **409 = iyimser kilit çakışması**: birçok güncelleme okunan `updated_at`'i geri ister; kayıt arada
+  değiştiyse reddedilir. Hata sonrası listeyi tazele.
+- **401 global ve imperatif**: token silinir, `window.location.href = '/login'` ile tam sayfa
+  yönlenir. react-query interceptor'ı veya refresh-token akışı yoktur.
+- `204` yanıtı `null` döner — void uçlarda `T` yalan söyler.
 
-Kimlik: JWT `localStorage['dm_admin_token']` (`auth.ts:5`). Giriş `/auth/user/emailpass`'e ham
-`fetch` ile yapılır (henüz token yok). **Kimlikli tüm istekler `/admin/*` önekini kullanır** —
-`/store/*` çağrısı yoktur. Uçların çoğu Medusa core değil, backend'de yazılmış özel route'lardır
-(`/admin/seller-scorecards`, `/admin/commission-rules`, `/admin/product-approvals`, ...).
+Kimlik: bearer token `localStorage['dm_admin_token']` (`auth.ts`). Giriş `POST /admin/v1/auth/login`'e
+ham `fetch` ile yapılır (henüz token yok), çıkış `POST /admin/v1/auth/logout`. Şifre sıfırlama
+giriş gerektirmeyen `/store/v1/dtm/panel-accounts/*` uçlarından, `VITE_GOBIT_PUBLISHABLE_KEY`
+vitrin anahtarıyla yapılır; e-postadaki bağlantı `/reset-password?token=…&email=…` açar.
+
+Uç aileleri:
+- `/admin/v1/marketplace/...` — pazaryerine özel operatör uçları (`dtm/`): satıcılar, onaylar,
+  komisyon, sözleşmeler, uzmanlar, talepler, bildirimler, analitik … Okuma `marketplace:read`,
+  yazma `marketplace:write` yetkisi ister.
+- `/admin/v1/...` — gobit çekirdeği: ürünler, siparişler, müşteriler, promosyonlar, stok konumları,
+  envanter, yüklemeler.
 
 ### Veri çekme
 Servis katmanı **yok**. Her sayfa `queryFn` içinde doğrudan `api.get` çağırır.
@@ -83,9 +101,8 @@ Liste sayfalarının değişmeyen iskeleti: modül düzeyinde `const LIMIT = 20`
 `isLoading → <LoadingState/>` · `isError → <ErrorState onRetry={refetch}/>` · `boş → <EmptyState/>` · `<table>`.
 Mutation'lar: `onSuccess` → `notify()` + `invalidateQueries`, `onError: (e: Error) => notify(e.message, 'error')`.
 
-Medusa v2 `fields` parametresi modül düzeyinde string sabit olarak tutulur
-(`const ORDER_FIELDS = 'id,display_id,*items,summary.*'`) — ilişki sözdizimi (`*items`) yük taşır,
-elle ayarlanmıştır, gelişigüzel değiştirme.
+Yanıtın şekli uca göre sabittir: alan seçme / ilişki genişletme parametresi **yoktur**. Bir alan
+eksikse arka uçtaki ucu genişlet, panelde sorgu parametresiyle çözmeye çalışma.
 
 ### Yerleşim ve yönlendirme
 `AppLayout` **yalnızca** `<Sidebar />` + `<Outlet />` render eder — `Header`'ı render **etmez**.
@@ -103,13 +120,16 @@ Login/forgot/reset eager, diğer 30+ sayfa `lazy()`. QueryClient varsayılanlar�
 `Sidebar.tsx` (`navGroups`), ve admin'e özelse `roles.ts` (`ADMIN_ONLY_PATHS`).
 
 ### RBAC
-`src/lib/roles.ts` — iki rol: `admin | staff`. Rol Medusa `user.metadata.role`'dan okunur,
-varsayılan `admin`. Yetki tek bir sabit dizidir (`ADMIN_ONLY_PATHS`), `canAccess(role, path)`
+`src/lib/roles.ts` — iki rol: `admin | staff`. Rol gobit yetkilerinden türetilir ve
+`useCurrentUser` ile `GET /admin/v1/marketplace/me`'den okunur (`role`, `can_write`, `scopes`):
+gobit'in `admin` yetkisi → `admin`, yalnız `marketplace:*` → `staff`. Yetki tek bir sabit dizidir (`ADMIN_ONLY_PATHS`), `canAccess(role, path)`
 prefix eşleşmesiyle bakar. **Aynı `canAccess` hem `RoleGuard`'ı hem Sidebar menüsünü besler**,
 böylece menü ile erişim birbirinden ayrışamaz.
 
-Bu yalnızca UI kısıtıdır — dosyanın kendi notu: *"tam güvenlik için backend'de de role-middleware
-eklenmeli"*. Gerçek yetkilendirmeye backend'de güven.
+Menü gizleme yalnızca UI kısıtıdır. Gerçek yetkilendirme gobit'tedir: personel hesabında müşteri,
+promosyon, ayar gibi yetkiler yoktur ve bu ekranların çağrıları 403 alır. Ancak pazaryeri ekranları
+içinde tek bir yazma yetkisi (`marketplace:write`) olduğundan, admin'e özel pazaryeri ekranlarını
+(`ADMIN_ONLY_PATHS`) gizlemek panelin işidir.
 
 ### Stil
 Tailwind yok, CSS modules yok, CSS-in-JS yok. **Global CSS + CSS değişkenleri + yoğun inline `style={{}}`**
@@ -145,17 +165,18 @@ Yorumlar karışık: eski altyapı dosyaları İngilizce (`api.ts`, `types.ts`),
 
 ## Tuzaklar
 
-**Para iki uyumsuz birimde tutulur.** `formatMoney` 100'e böler (Medusa minor unit); `formatLira`
-**bölmez**, çünkü özel hizmet talebi tutarları tam lira saklanır (`format.ts:32-38`). Form
-gidiş-dönüşlerinde `toMajor`/`toMinor` kullan. Yanlış yardımcıyı seçmek sessiz 100× hatadır.
+**Tüm tutarlar kuruş (tam sayı) olarak gelir ve gider** — sipariş, ödeme, hizmet talebi teklifi,
+kampanya, hakediş dahil. Gösterimde `formatMoney` (100'e böler), form gidiş-dönüşlerinde
+`toMajor`/`toMinor` kullan. Komisyon oranları yüzde değil **baz puan** (`rate_bps`, 1250 = %12,5).
+Lira değeri doğrudan göndermek sessiz 100× hatadır.
 
 **Görsel URL'leri `toReachableImageUrl`'den geçmeli** (`src/lib/image-url.ts`). Cloudflare R2'nin
 `pub-*.r2.dev` host'u bazı Türk ISS'lerinde SNI tabanlı TCP RST ile engelleniyor; yardımcı bunları
-backend'in `/r2/` nginx ters vekiline yönlendirir. Ham R2 URL'i dev'de çalışır, gerçek kullanıcıda
+arka ucun (`VITE_GOBIT_BACKEND_URL`) alan adındaki `/r2/` nginx ters vekiline yönlendirir. Ham R2 URL'i dev'de çalışır, gerçek kullanıcıda
 `ERR_CONNECTION_RESET` verir.
 
-**İki rakip onay kalıbı var.** `ConfirmDialog` hedeflenen yön, ama 16 dosyada hâlâ 21 `window.confirm()`
-çağrısı duruyor. Yeni kodda `ConfirmDialog` kullan.
+**İki rakip onay kalıbı var.** `ConfirmDialog` hedeflenen yön, ama bazı eski sayfalarda hâlâ
+`window.confirm()` çağrıları duruyor (`grep -rn window.confirm src`). Yeni kodda `ConfirmDialog` kullan.
 
 **`@/` path alias yok.** `vite.config.ts` 7 satır, `tsconfig.app.json`'da `paths` tanımlı değil.
 Tüm import'lar göreli (`../../lib/api`).
@@ -163,4 +184,7 @@ Tüm import'lar göreli (`../../lib/api`).
 **`src/lib/types.ts` bilerek kısmidir** — yalnız panelin kullandığı alanlar tiplenmiş. Birçok sayfa
 yanıt tipini yerel `interface` olarak tanımlar; iki kalıp bir arada yaşar.
 
-**`README.md` dokunulmamış Vite şablonudur** — bu uygulama hakkında hiçbir bilgi içermez, yanıltıcıdır.
+**Ortam değişkenleri derleme anında gömülür** (`VITE_*`). Canlıda `Dockerfile` build-arg'ları
+(`VITE_GOBIT_BACKEND_URL`, `VITE_GOBIT_PUBLISHABLE_KEY`, `VITE_STOREFRONT_URL`) sunucudaki
+docker-compose'dan gelir; yeni bir değişken eklersen üçünü birlikte güncelle: `.env.example`,
+`src/vite-env.d.ts`, `Dockerfile`.

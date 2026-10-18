@@ -11,22 +11,13 @@ import {
 } from 'date-fns'
 import { tr } from 'date-fns/locale'
 import { toMajor } from '../../lib/format'
+import type { OrderView } from '../../lib/types'
 
 // ─── TYPES ───────────────────────────────────────────────────────────
 export type TimeRange = 'today' | '7days' | '30days' | 'all'
 
-export interface OrderRow {
-  id: string
-  display_id: number
-  email?: string
-  total?: number
-  currency_code?: string
-  created_at: string
-  payment_status?: string
-  fulfillment_status?: string
-  status?: string
-  shipping_address?: { first_name?: string; last_name?: string } | null
-}
+/** gobit sipariş satırı (GET /admin/v1/orders). */
+export type OrderRow = OrderView
 
 export interface ChartPoint {
   name: string
@@ -50,20 +41,10 @@ export const REVENUE_TITLE: Record<TimeRange, string> = {
   all: 'Toplam Ciro',
 }
 
-// Sipariş kargo durumu → kullanıcı dostu etiket (donut için)
-export const FULFILLMENT_LABELS: Record<string, string> = {
-  not_fulfilled: 'Hazırlanıyor',
-  partially_fulfilled: 'Kısmi Hazır',
-  fulfilled: 'Hazırlandı',
-  partially_shipped: 'Kısmi Kargo',
-  shipped: 'Kargoda',
-  partially_delivered: 'Kısmi Teslim',
-  delivered: 'Teslim Edildi',
-  canceled: 'İptal',
-}
-
 export const isPlaced = (o: OrderRow) => o.status !== 'canceled'
 export const orderRevenue = (o: OrderRow) => toMajor(o.total)
+/** Siparişin verildiği an (gobit placed_at; yoksa kayıt anı). */
+export const placedAt = (o: OrderRow) => new Date(o.placed_at ?? o.created_at)
 
 // ─── Zaman penceresi + bir önceki eşit pencere ──────────────────────
 export function getWindow(range: TimeRange, now: Date) {

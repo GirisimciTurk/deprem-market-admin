@@ -1,48 +1,36 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
-import {
-  Star,
-  Search,
-  Check,
-  AlertTriangle,
-  Clock,
-  Trash2,
-  Store,
-  User,
-  Calendar,
-} from 'lucide-react'
+import { Star, Search, Check, EyeOff, Ban, Store, User, Calendar } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
 import { LoadingState } from '../../components/ui/Spinner'
-import { ErrorState } from '../../components/ui/StateBox'
+import { EmptyState, ErrorState } from '../../components/ui/StateBox'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
-import { api } from '../../lib/api'
+import { api, type Page } from '../../lib/api'
 import { sellerReviewStatus } from '../../lib/statusLabels'
 
 const LIMIT = 20
 
-type ReviewStatus = 'pending' | 'approved' | 'spam'
+// Satıcı değerlendirmesi doğrulanmış siparişten yazılır ve doğrudan yayına
+// girer; operatör gizler, geri yayınlar ya da reddeder. Ret kesindir: kayıt
+// kanıt olarak kalır, vitrinden ve satıcı puanından çıkar (silmenin karşılığı).
 
+type ReviewStatus = 'published' | 'hidden' | 'rejected'
+
+/** A seller review (GET /admin/v1/marketplace/reviews). */
 interface SellerReview {
   id: string
+  seller_id: string
+  order_id: string
+  author_name: string
   rating: number
-  comment: string
+  body: string
   status: ReviewStatus
-  customer_name: string | null
-  customer_id: string | null
-  order_id: string | null
   created_at: string
   seller: { id: string; name: string; handle: string } | null
-}
-
-interface SellerReviewsResponse {
-  reviews: SellerReview[]
-  count: number
-  offset: number
-  limit: number
 }
 
 export default function SellerReviews() {
@@ -51,71 +39,39 @@ export default function SellerReviews() {
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('')
-  const [deleteTarget, setDeleteTarget] = useState<SellerReview | null>(null)
+  const [rejectTarget, setRejectTarget] = useState<SellerReview | null>(null)
   const debounced = useDebounce(search)
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['seller-reviews', offset, debounced, statusFilter],
     queryFn: () =>
-      api.get<SellerReviewsResponse>('/admin/seller-reviews', {
+      api.get<Page<SellerReview>>('/admin/v1/marketplace/reviews', {
         limit: LIMIT,
         offset,
-        q: debounced || undefined,
+        q: debounced.trim() || undefined,
         status: statusFilter || undefined,
       }),
     placeholderData: keepPreviousData,
   })
 
-  const reviews = data?.reviews ?? []
+  const reviews = data?.items ?? []
 
   const statusMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: ReviewStatus }) =>
-      api.post(`/admin/seller-reviews/${id}`, { status }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['seller-reviews'] }),
+      api.post(`/admin/v1/marketplace/reviews/${id}/status`, { status }),
+    onSuccess: (_r, vars) => {
+      notify(
+        vars.status === 'published'
+          ? 'Değerlendirme yayınlandı.'
+          : vars.status === 'hidden'
+          ? 'Değerlendirme gizlendi.'
+          : 'Değerlendirme reddedildi.'
+      )
+      setRejectTarget(null)
+      queryClient.invalidateQueries({ queryKey: ['seller-reviews'] })
+    },
+    onError: (e: Error) => notify(e.message, 'error'),
   })
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/seller-reviews/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['seller-reviews'] }),
-  })
-
-  const handleApprove = async (id: string) => {
-    try {
-      await statusMutation.mutateAsync({ id, status: 'approved' })
-      notify('Değerlendirme yayınlandı.', 'success')
-    } catch {
-      notify('İşlem başarısız oldu.', 'error')
-    }
-  }
-
-  const handleSpam = async (id: string) => {
-    try {
-      await statusMutation.mutateAsync({ id, status: 'spam' })
-      notify('Değerlendirme spam olarak işaretlendi.', 'info')
-    } catch {
-      notify('İşlem başarısız oldu.', 'error')
-    }
-  }
-
-  const handlePending = async (id: string) => {
-    try {
-      await statusMutation.mutateAsync({ id, status: 'pending' })
-      notify('Değerlendirme beklemeye alındı.', 'info')
-    } catch {
-      notify('İşlem başarısız oldu.', 'error')
-    }
-  }
-
-  const handleDelete = async () => {
-    if (!deleteTarget) return
-    try {
-      await deleteMutation.mutateAsync(deleteTarget.id)
-      notify('Değerlendirme silindi.')
-      setDeleteTarget(null)
-    } catch {
-      notify('Silme işlemi başarısız oldu.', 'error')
-    }
-  }
 
   const renderStars = (rating: number) => {
     return Array.from({ length: 5 }).map((_, i) => (
@@ -142,7 +98,7 @@ export default function SellerReviews() {
             <Search size={16} />
             <input
               type="text"
-              placeholder="Satıcı, müşteri veya yorum içeriği ara..."
+              placeholder="Yazan veya yorum içeriği ara..."
               className="header__search-input"
               style={{ width: '100%' }}
               value={search}
@@ -161,9 +117,9 @@ export default function SellerReviews() {
             style={{ width: 'auto', minWidth: '160px' }}
           >
             <option value="">Tüm Durumlar</option>
-            <option value="pending">Onay Bekleyenler</option>
-            <option value="approved">Yayında Olanlar</option>
-            <option value="spam">Spam Olarak İşaretlenenler</option>
+            <option value="published">Yayında Olanlar</option>
+            <option value="hidden">Gizlenenler</option>
+            <option value="rejected">Reddedilenler</option>
           </select>
         </div>
 
@@ -171,7 +127,7 @@ export default function SellerReviews() {
         {isLoading ? (
           <LoadingState />
         ) : isError ? (
-          <ErrorState message="Değerlendirmeler yüklenemedi." onRetry={() => refetch()} />
+          <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
         ) : reviews.length === 0 ? (
           <EmptyState
             icon={<Star size={26} />}
@@ -203,7 +159,7 @@ export default function SellerReviews() {
                       </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 500 }}>
-                          <User size={13} className="muted" /> {review.customer_name || '—'}
+                          <User size={13} className="muted" /> {review.author_name || '—'}
                         </div>
                       </td>
                       <td>
@@ -215,12 +171,12 @@ export default function SellerReviews() {
                         <p style={{
                           fontSize: '0.85rem',
                           lineHeight: '1.5',
-                          color: review.status === 'spam' ? 'var(--accent-danger)' : 'var(--text-primary)',
-                          textDecoration: review.status === 'spam' ? 'line-through' : 'none',
+                          color: review.status === 'rejected' ? 'var(--accent-danger)' : 'var(--text-primary)',
+                          textDecoration: review.status === 'rejected' ? 'line-through' : 'none',
                           maxWidth: '400px',
                           wordBreak: 'break-word',
                         }}>
-                          {review.comment}
+                          {review.body}
                         </p>
                       </td>
                       <td>
@@ -233,43 +189,38 @@ export default function SellerReviews() {
                       </td>
                       <td>
                         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                          {review.status !== 'approved' && (
+                          {review.status === 'hidden' && (
                             <button
                               className="btn btn--secondary btn--icon btn--sm"
                               style={{ color: 'var(--accent-success)' }}
-                              title="Yayınla"
-                              onClick={() => handleApprove(review.id)}
+                              title="Yeniden Yayınla"
+                              disabled={statusMutation.isPending}
+                              onClick={() => statusMutation.mutate({ id: review.id, status: 'published' })}
                             >
                               <Check size={14} />
                             </button>
                           )}
-                          {review.status !== 'pending' && (
+                          {review.status === 'published' && (
                             <button
                               className="btn btn--secondary btn--icon btn--sm"
                               style={{ color: 'var(--accent-warning)' }}
-                              title="Beklet"
-                              onClick={() => handlePending(review.id)}
+                              title="Gizle"
+                              disabled={statusMutation.isPending}
+                              onClick={() => statusMutation.mutate({ id: review.id, status: 'hidden' })}
                             >
-                              <Clock size={14} />
+                              <EyeOff size={14} />
                             </button>
                           )}
-                          {review.status !== 'spam' && (
+                          {review.status !== 'rejected' && (
                             <button
-                              className="btn btn--secondary btn--icon btn--sm"
-                              style={{ color: 'var(--accent-warning)' }}
-                              title="Spam Olarak İşaretle"
-                              onClick={() => handleSpam(review.id)}
+                              className="btn btn--danger btn--icon btn--sm"
+                              title="Reddet (kesin)"
+                              disabled={statusMutation.isPending}
+                              onClick={() => setRejectTarget(review)}
                             >
-                              <AlertTriangle size={14} />
+                              <Ban size={14} />
                             </button>
                           )}
-                          <button
-                            className="btn btn--danger btn--icon btn--sm"
-                            title="Sil"
-                            onClick={() => setDeleteTarget(review)}
-                          >
-                            <Trash2 size={14} />
-                          </button>
                         </div>
                       </td>
                     </tr>
@@ -277,38 +228,22 @@ export default function SellerReviews() {
                 </tbody>
               </table>
             </div>
-            <Pagination offset={offset} limit={LIMIT} count={data?.count ?? 0} onChange={setOffset} />
+            <Pagination offset={offset} limit={LIMIT} count={data?.total ?? 0} onChange={setOffset} />
           </>
         )}
       </div>
 
-      {deleteTarget && (
+      {rejectTarget && (
         <ConfirmDialog
-          title="Değerlendirmeyi Sil"
-          message="Bu değerlendirmeyi kalıcı olarak silmek istediğinize emin misiniz?"
-          confirmLabel="Sil"
+          title="Değerlendirmeyi Reddet"
+          message="Değerlendirme vitrinden ve satıcı puanından kalıcı olarak çıkar; kayıt kanıt olarak saklanır. Ret kesindir, sonradan yayınlanamaz."
+          confirmLabel="Reddet"
           danger
-          loading={deleteMutation.isPending}
-          onConfirm={handleDelete}
-          onCancel={() => setDeleteTarget(null)}
+          loading={statusMutation.isPending}
+          onConfirm={() => statusMutation.mutate({ id: rejectTarget.id, status: 'rejected' })}
+          onCancel={() => setRejectTarget(null)}
         />
       )}
     </>
-  )
-}
-
-function EmptyState({ icon, title, description }: {
-  icon: React.ReactNode
-  title: string
-  description: string
-}) {
-  return (
-    <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '60px 20px', gap: '16px', textAlign: 'center' }}>
-      <div style={{ width: 64, height: 64, borderRadius: 'var(--radius-md)', background: 'var(--bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-        {icon}
-      </div>
-      <h3 style={{ fontSize: '1.1rem', fontWeight: 600 }}>{title}</h3>
-      <p style={{ color: 'var(--text-tertiary)', maxWidth: 400, fontSize: '0.9rem' }}>{description}</p>
-    </div>
   )
 }

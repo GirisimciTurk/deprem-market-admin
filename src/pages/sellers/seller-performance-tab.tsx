@@ -6,14 +6,15 @@ import { ErrorState } from '../../components/ui/StateBox'
 import { api } from '../../lib/api'
 import { ScoreRing, MetricGrid, AnalyticsView } from '../../components/Scorecard'
 import type { SellerScorecard, SellerAnalytics } from '../../lib/scorecard'
+import { PERFORMANCE_DAYS } from './seller-detail-types'
 
 export function PerformanceTab({ sellerId }: { sellerId: string }) {
-  const [days, setDays] = useState(30)
+  const [days, setDays] = useState(PERFORMANCE_DAYS)
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['seller-scorecard', sellerId, days],
+    queryKey: ['seller-performance', sellerId, days],
     queryFn: () =>
       api.get<{ scorecard: SellerScorecard; analytics: SellerAnalytics }>(
-        `/admin/sellers/${sellerId}/scorecard`,
+        `/admin/v1/marketplace/sellers/${sellerId}/performance`,
         { days }
       ),
     placeholderData: keepPreviousData,
@@ -45,6 +46,7 @@ export function PerformanceTab({ sellerId }: { sellerId: string }) {
           <option value={7}>Son 7 gün</option>
           <option value={30}>Son 30 gün</option>
           <option value={90}>Son 90 gün</option>
+          <option value={365}>Son 365 gün</option>
         </select>
       </div>
       <AnalyticsView an={an} />
