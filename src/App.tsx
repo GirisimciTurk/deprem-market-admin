@@ -24,6 +24,7 @@ const Categories = lazy(() => import('./pages/categories/Categories'))
 const Resellers = lazy(() => import('./pages/resellers/Resellers'))
 const ExpertRequests = lazy(() => import('./pages/expert-requests/ExpertRequests'))
 const ExpertCards = lazy(() => import('./pages/expert-cards/ExpertCards'))
+const Marketers = lazy(() => import('./pages/marketers/Marketers'))
 const HavarRequests = lazy(() => import('./pages/havar/HavarRequests'))
 const ServiceRequests = lazy(() => import('./pages/service-requests/ServiceRequests'))
 const Sellers = lazy(() => import('./pages/sellers/Sellers'))
@@ -93,6 +94,7 @@ export default function App() {
                     <Route path="/resellers" element={<RoleGuard><Resellers /></RoleGuard>} />
                     <Route path="/expert-requests" element={<RoleGuard><ExpertRequests /></RoleGuard>} />
                     <Route path="/expert-cards" element={<RoleGuard><ExpertCards /></RoleGuard>} />
+                    <Route path="/marketers" element={<RoleGuard><Marketers /></RoleGuard>} />
                     <Route path="/havar-requests" element={<RoleGuard><HavarRequests /></RoleGuard>} />
                     <Route path="/service-requests" element={<RoleGuard><ServiceRequests /></RoleGuard>} />
                     <Route path="/promotions" element={<RoleGuard><Promotions /></RoleGuard>} />

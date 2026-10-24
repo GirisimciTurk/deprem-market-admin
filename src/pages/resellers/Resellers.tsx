@@ -54,6 +54,8 @@ interface Application {
   note: string
   contract_accepted: boolean
   contract_version: string
+  /** Başvuranın verdiği pazarlamacı referans kodu; onayda satıcı o pazarlamacıya bağlanır. */
+  ref_code: string
   status: AppStatus
   decision?: string
   reviewed_at?: string
@@ -424,6 +426,12 @@ export default function Resellers() {
                 <div>
                   <span className="muted" style={{ fontSize: '0.78rem', display: 'block' }}>IBAN</span>
                   <div style={{ marginTop: '4px', fontSize: '0.875rem', wordBreak: 'break-all' }}>{selectedApp.iban}</div>
+                </div>
+              )}
+              {selectedApp.ref_code && (
+                <div>
+                  <span className="muted" style={{ fontSize: '0.78rem', display: 'block' }}>Pazarlamacı Kodu</span>
+                  <div style={{ marginTop: '4px', fontSize: '0.875rem', fontFamily: 'monospace' }}>{selectedApp.ref_code}</div>
                 </div>
               )}
               <div>

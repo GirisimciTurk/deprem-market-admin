@@ -38,6 +38,7 @@ import {
   BarChart3,
   BadgeCheck,
   Inbox,
+  Megaphone,
 } from 'lucide-react'
 import './Sidebar.css'
 
@@ -60,6 +61,7 @@ const navGroups: { title: string | null; items: { path: string; icon: typeof Pac
       { path: '/seller-scorecards', icon: Award, label: 'Performans Karneleri' },
       { path: '/seller-campaigns', icon: Tag, label: 'Kampanyalar' },
       { path: '/resellers', icon: Handshake, label: 'Bayilik Başvuruları' },
+      { path: '/marketers', icon: Megaphone, label: 'Pazarlamacılar' },
       { path: '/expert-cards', icon: BadgeCheck, label: 'Uzman Kartları' },
       { path: '/expert-requests', icon: Inbox, label: 'Uzman Talepleri' },
       { path: '/service-requests', icon: HardHat, label: 'Hizmet Talepleri' },
