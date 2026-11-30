@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { toReachableImageUrl } from '../../lib/image-url'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
   Ban,
   Info,
   Award,
+  Landmark,
 } from 'lucide-react'
 import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
@@ -32,6 +33,9 @@ import { OrdersTab } from './seller-orders-tab'
 import { ProductsTab } from './seller-products-tab'
 import { ReviewsTab } from './seller-reviews-tab'
 import { ReturnsTab } from './seller-returns-tab'
+import { PaymentTab } from './seller-payment-tab'
+import { useSellerPaymentAccount } from './seller-payment-query'
+import { paymentAccountStatus } from '../../lib/payment-account'
 
 function statusBadge(status: SellerStatus): StatusMeta {
   if (status === 'active') return { label: 'Aktif', variant: 'success' }
@@ -39,12 +43,13 @@ function statusBadge(status: SellerStatus): StatusMeta {
   return { label: 'Beklemede', variant: 'warning' }
 }
 
-type Tab = 'overview' | 'performance' | 'settings' | 'orders' | 'products' | 'reviews' | 'returns'
+type Tab = 'overview' | 'performance' | 'settings' | 'payment' | 'orders' | 'products' | 'reviews' | 'returns'
 
 const TABS: { id: Tab; label: string; icon: ReactNode }[] = [
   { id: 'overview', label: 'Genel Bakış', icon: <Store size={15} /> },
   { id: 'performance', label: 'Karne & Analitik', icon: <Award size={15} /> },
   { id: 'settings', label: 'Bilgiler & Ayarlar', icon: <Info size={15} /> },
+  { id: 'payment', label: 'Ödeme Hesabı (iyzico)', icon: <Landmark size={15} /> },
   { id: 'orders', label: 'Siparişler & Ödeme', icon: <Wallet size={15} /> },
   { id: 'products', label: 'Ürünler', icon: <Package size={15} /> },
   { id: 'reviews', label: 'Değerlendirmeler', icon: <Star size={15} /> },
@@ -56,7 +61,12 @@ export default function SellerDetail() {
   const navigate = useNavigate()
   const { notify } = useToast()
   const qc = useQueryClient()
-  const [tab, setTab] = useState<Tab>('overview')
+  // ?tab=payment gibi bir bağlantı (ör. "iyzico kaydı reddedildi" bildirimi) sekmeyi doğrudan açar.
+  const [searchParams] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = searchParams.get('tab')
+    return TABS.some((x) => x.id === t) ? (t as Tab) : 'overview'
+  })
   const [confirmSuspend, setConfirmSuspend] = useState(false)
 
   const { data, isLoading, isError, error, refetch } = useQuery({
@@ -74,6 +84,8 @@ export default function SellerDetail() {
     queryFn: () => api.get<SellerReturnRow[]>(`/admin/v1/marketplace/sellers/${id}/returns`),
     enabled: !!id,
   })
+  // Başlıktaki "Ödeme" rozeti; aynı sorgu "Ödeme Hesabı (iyzico)" sekmesinde de kullanılır.
+  const { data: paymentAccount } = useSellerPaymentAccount(id)
   // Başlıktaki puan karneden gelir; aynı sorgu "Karne & Analitik" sekmesinde de kullanılır.
   const { data: perf } = useQuery({
     queryKey: ['seller-performance', id, PERFORMANCE_DAYS],
@@ -153,6 +165,16 @@ export default function SellerDetail() {
                 <Badge status={statusBadge(s.status)} />
                 {s.is_house && <Badge status={{ label: 'Ana Mağaza', variant: 'info' }} />}
                 {s.featured && <Badge status={{ label: 'Öne Çıkan', variant: 'warning' }} />}
+                {paymentAccount && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('payment')}
+                    title={paymentAccount.status === 'error' ? `iyzico: ${paymentAccount.error}` : 'Ödeme hesabı (iyzico)'}
+                    style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+                  >
+                    <Badge status={{ ...paymentAccountStatus(paymentAccount.status), label: `iyzico: ${paymentAccountStatus(paymentAccount.status).label}` }} />
+                  </button>
+                )}
               </div>
               <div className="muted" style={{ fontSize: '0.8rem' }}>
                 {rating && rating.count > 0 ? <><Star size={11} style={{ fill: 'var(--accent-warning)', color: 'var(--accent-warning)', verticalAlign: 'middle' }} /> {rating.avg.toFixed(1)} ({rating.count}) · </> : ''}
@@ -180,7 +202,8 @@ export default function SellerDetail() {
         <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--border-primary)', marginBottom: '24px', flexWrap: 'wrap' }}>
           {TABS.map((t) => {
             const badgeCount = t.id === 'returns' ? requestedReturns
-              : t.id === 'products' ? proposedCount : 0
+              : t.id === 'products' ? proposedCount
+              : t.id === 'payment' && paymentAccount && paymentAccount.status !== 'ready' ? 1 : 0
             return (
               <button
                 key={t.id}
@@ -200,7 +223,7 @@ export default function SellerDetail() {
                   <span style={{
                     background: 'var(--accent-warning)', color: '#000', borderRadius: '999px',
                     fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', minWidth: 16, textAlign: 'center',
-                  }}>{badgeCount}</span>
+                  }}>{t.id === 'payment' ? '!' : badgeCount}</span>
                 )}
               </button>
             )
@@ -210,6 +233,7 @@ export default function SellerDetail() {
         {tab === 'overview' && <OverviewTab data={data} products={products ?? []} returns={returns ?? []} rating={rating} />}
         {tab === 'performance' && <PerformanceTab sellerId={id} />}
         {tab === 'settings' && <SettingsTab key={s.id} seller={s} accountCount={data.account_count} onSaved={refresh} />}
+        {tab === 'payment' && <PaymentTab sellerId={id} />}
         {tab === 'orders' && <OrdersTab sellerId={id} sellerName={s.name} />}
         {tab === 'products' && <ProductsTab products={products} />}
         {tab === 'reviews' && <ReviewsTab sellerId={id} />}

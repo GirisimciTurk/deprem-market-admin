@@ -172,6 +172,10 @@ export function SettingsTab({ seller, accountCount, onSaved }: { seller: Seller;
           <Field label="IBAN"><input value={form.iban} onChange={(e) => set('iban', e.target.value)} placeholder="TR.." /></Field>
           <Field label="Hesap Sahibi"><input value={form.account_holder} onChange={(e) => set('account_holder', e.target.value)} /></Field>
         </Grid>
+        <p className="muted" style={{ fontSize: '0.78rem', marginTop: '-4px' }}>
+          Buradaki değişiklik iyzico'ya iletilmez. Ödemelerde kullanılan iyzico alt üye bilgileri (IBAN dahil)
+          "Ödeme Hesabı (iyzico)" sekmesinden düzenlenir ve oradan iyzico'ya gönderilir.
+        </p>
       </Section>
 
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

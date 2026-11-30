@@ -158,8 +158,41 @@ const SUB_ORDER_STAGE: Record<string, StatusMeta> = {
 const SELLER_PAYOUT_STATUS: Record<string, StatusMeta> = {
   pending: { label: 'Hakediş Bekliyor', variant: 'warning' },
   eligible: { label: 'Ödenebilir', variant: 'info' },
-  paying: { label: 'Aktarımda', variant: 'info' },
+  paying: { label: 'İşleniyor', variant: 'info' },
   paid: { label: 'Ödendi', variant: 'success' },
+}
+
+// Pazarlamacı programı (gobit dtm/pazarlamaci.go). Kazanç türü: mağaza (satıcı)
+// referansı, alıcı referansı, kademe farkı; prim türü: aktivasyon.
+const MARKETER_EARNING_KIND: Record<string, StatusMeta> = {
+  seller: { label: 'Mağaza referansı', variant: 'info' },
+  buyer: { label: 'Alıcı referansı', variant: 'success' },
+  tier: { label: 'Kademe farkı', variant: 'warning' },
+  activation: { label: 'Aktivasyon primi', variant: 'success' },
+}
+
+// Mağaza hunisi: satıcının ulaştığı en ileri aşama (FunnelRow.stage).
+const MARKETER_FUNNEL_STAGE: Record<string, StatusMeta> = {
+  applied: { label: 'Başvurdu', variant: 'neutral' },
+  rejected: { label: 'Reddedildi', variant: 'danger' },
+  approved: { label: 'Onaylandı', variant: 'info' },
+  payment_ready: { label: 'Ödeme hesabı hazır', variant: 'info' },
+  product_listed: { label: 'Ürün listeledi', variant: 'info' },
+  first_sale: { label: 'İlk satış', variant: 'success' },
+  active: { label: 'Aktif (30 günde satış)', variant: 'success' },
+}
+
+// Kesinleşmemiş kazanç satırının nerede beklediği (PendingItem.stage).
+const MARKETER_PENDING_STAGE: Record<string, StatusMeta> = {
+  awaiting_delivery: { label: 'Teslimat bekleniyor', variant: 'warning' },
+  return_window: { label: 'İade süresinde', variant: 'info' },
+}
+
+// Alıcı bağının nasıl kurulduğu (source).
+const MARKETER_BUYER_SOURCE: Record<string, StatusMeta> = {
+  account: { label: 'Hesabından kod girdi', variant: 'neutral' },
+  checkout: { label: 'Siparişte kodla', variant: 'neutral' },
+  operator: { label: 'Elle bağlandı', variant: 'neutral' },
 }
 
 function lookup(map: Record<string, StatusMeta>, key?: string): StatusMeta {
@@ -185,6 +218,10 @@ export const subOrderStage = (s?: string) => lookup(SUB_ORDER_STAGE, s)
 export const sellerPayoutStatus = (s?: string) => lookup(SELLER_PAYOUT_STATUS, s)
 export const expertRequestStatus = (s?: string) => lookup(EXPERT_REQUEST_STATUS, s)
 export const havarRequestStatus = (s?: string) => lookup(HAVAR_REQUEST_STATUS, s)
+export const marketerEarningKind = (s?: string) => lookup(MARKETER_EARNING_KIND, s)
+export const marketerFunnelStage = (s?: string) => lookup(MARKETER_FUNNEL_STAGE, s)
+export const marketerPendingStage = (s?: string) => lookup(MARKETER_PENDING_STAGE, s)
+export const marketerBuyerSource = (s?: string) => lookup(MARKETER_BUYER_SOURCE, s)
 
 /**
  * Satıcı alt-siparişinin 4 aşamalı takip aşaması — müşterinin gördüğüyle aynı dil.

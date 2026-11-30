@@ -121,6 +121,14 @@
   flex: 1;
 }
 
+.notif__kind {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-danger);
+}
+
 .notif__title {
   font-size: 0.83rem;
   font-weight: 600;

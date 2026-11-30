@@ -119,6 +119,69 @@ async function apiFetch<T>(endpoint: string, options: FetchOptions = {}): Promis
   return (json && typeof json === 'object' && 'data' in json ? json.data : json) as T
 }
 
+/**
+ * The file name a Content-Disposition header gives: RFC 5987's filename*
+ * (UTF-8, percent-encoded) first, else the quoted or bare filename.
+ */
+export function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null
+  const star = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i.exec(header)
+  if (star) {
+    try {
+      return decodeURIComponent(star[2].trim().replace(/^"|"$/g, ''))
+    } catch {
+      // fall through to the plain filename
+    }
+  }
+  const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header)
+  if (!plain) return null
+  const name = (plain[2] ?? plain[1]).trim()
+  return name || null
+}
+
+/**
+ * Downloads a file from an authenticated endpoint (e.g. a CSV export) and
+ * hands it to the browser under the server's Content-Disposition name, or
+ * fallbackName. Failures throw ApiError like the JSON calls.
+ */
+async function apiDownload(endpoint: string, params: Params | undefined, fallbackName: string): Promise<string> {
+  const headers: Record<string, string> = {}
+  const token = getToken()
+  if (token) headers['Authorization'] = `Bearer ${token}`
+
+  let response: Response
+  try {
+    response = await fetch(buildUrl(endpoint, params), { method: 'GET', headers })
+  } catch {
+    throw new ApiError('Sunucuya bağlanılamadı. Lütfen tekrar deneyin.', 0)
+  }
+  if (response.status === 401) {
+    clearToken()
+    if (window.location.pathname !== '/login') {
+      window.location.href = '/login'
+    }
+    throw new ApiError('Oturum süresi doldu. Lütfen tekrar giriş yapın.', 401)
+  }
+  if (!response.ok) {
+    const json = await response.json().catch(() => null)
+    const err = json?.error ?? {}
+    throw new ApiError(turkish(response.status, err.code ?? '', err.message ?? ''), response.status, err.code ?? '')
+  }
+
+  const name = filenameFromDisposition(response.headers.get('Content-Disposition')) ?? fallbackName
+  const blob = await response.blob()
+  const href = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = href
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // Give the browser a moment to start the download before the URL goes.
+  setTimeout(() => URL.revokeObjectURL(href), 1000)
+  return name
+}
+
 const jsonBody = (body: unknown) => (body === undefined ? undefined : JSON.stringify(body))
 
 export const api = {
@@ -144,6 +207,10 @@ export const api = {
 
   /** Multipart upload (e.g. gobit's POST /admin/v1/uploads). */
   upload: <T>(endpoint: string, form: FormData) => apiFetch<T>(endpoint, { method: 'POST', body: form }),
+
+  /** Authenticated file download (CSV …), saved under the server's file name; resolves to that name. */
+  download: (endpoint: string, params: Params | undefined, fallbackName: string) =>
+    apiDownload(endpoint, params, fallbackName),
 }
 
 export default api

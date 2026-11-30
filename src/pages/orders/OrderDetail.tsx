@@ -6,10 +6,11 @@ import Badge from '../../components/ui/Badge'
 import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import { LoadingState, Spinner } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
+import { DeliveryInfo, CarrierShipmentId, ConfirmDeliveryButton } from '../../components/DeliveryInfo'
 import { useToast } from '../../components/ui/toast-context'
 import { api } from '../../lib/api'
 import { useIdempotencyKey } from '../../lib/useIdempotencyKey'
-import type { OrderView } from '../../lib/types'
+import type { OrderView, SellerOrderDelivery } from '../../lib/types'
 import { orderStatus, paymentStatus, subOrderStage } from '../../lib/statusLabels'
 import { formatMoney, formatDate, toMinor } from '../../lib/format'
 
@@ -28,8 +29,9 @@ interface OrderPayment {
 }
 
 /** The seller's part of the order (GET /admin/v1/marketplace/seller-orders?order_id=). */
-interface SellerPart {
+interface SellerPart extends SellerOrderDelivery {
   id: string
+  display_id?: number
   seller_id: string
   subtotal: number
   shipping_allocated: number
@@ -222,28 +224,37 @@ export default function OrderDetail({ orderId, onClose }: Props) {
               </h4>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {parts.map((p) => (
-                  <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: '0.86rem' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 160 }}>
-                      <Store size={13} className="muted" /> {sellerName(p.seller_id)}
-                      <span className="muted">· {p.item_count} ürün</span>
-                    </span>
-                    <Badge status={p.stage_label ? { ...subOrderStage(p.stage), label: p.stage_label } : subOrderStage(p.stage)} />
-                    {p.tracking_number && (
-                      <span className="muted" style={{ fontSize: '0.78rem' }}>
-                        {p.carrier} {p.tracking_number}
+                  <div key={p.id}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 160 }}>
+                        <Store size={13} className="muted" /> {sellerName(p.seller_id)}
+                        <span className="muted">· {p.item_count} ürün</span>
                       </span>
-                    )}
-                    <span className="nowrap" style={{ minWidth: 90, textAlign: 'right' }}>{formatMoney(p.subtotal, cur)}</span>
-                    {partCancelable(p) && (
-                      <button
-                        className="btn btn--secondary btn--sm"
-                        style={{ color: 'var(--accent-danger)' }}
-                        disabled={busy}
-                        onClick={() => setPending({ kind: 'cancel-part', part: p })}
-                      >
-                        <XCircle size={13} /> İptal Et
-                      </button>
-                    )}
+                      <Badge status={p.stage_label ? { ...subOrderStage(p.stage), label: p.stage_label } : subOrderStage(p.stage)} />
+                      {p.tracking_number && (
+                        <span className="muted" style={{ fontSize: '0.78rem' }}>
+                          {p.carrier} {p.tracking_number}
+                        </span>
+                      )}
+                      {p.carrier_shipment_id && (
+                        <span style={{ fontSize: '0.78rem' }}>
+                          <CarrierShipmentId id={p.carrier_shipment_id} />
+                        </span>
+                      )}
+                      <span className="nowrap" style={{ minWidth: 90, textAlign: 'right' }}>{formatMoney(p.subtotal, cur)}</span>
+                      {partCancelable(p) && (
+                        <button
+                          className="btn btn--secondary btn--sm"
+                          style={{ color: 'var(--accent-danger)' }}
+                          disabled={busy}
+                          onClick={() => setPending({ kind: 'cancel-part', part: p })}
+                        >
+                          <XCircle size={13} /> İptal Et
+                        </button>
+                      )}
+                      <ConfirmDeliveryButton order={p} onDone={refreshAll} disabled={busy} />
+                    </div>
+                    <DeliveryInfo order={p} />
                   </div>
                 ))}
               </div>

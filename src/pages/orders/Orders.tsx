@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { ShoppingCart, Eye, Search } from 'lucide-react'
 import Header from '../../components/layout/Header'
@@ -27,11 +28,28 @@ const STATUS_OPTIONS = [
 // Siparişler pazaryerinin operatör listesinden gelir (en yeni önce): ödeme ve
 // kargo durumu, mağazalar ve arama (sipariş no, e-posta, ad, telefon) dahil.
 // Arama en yeni 10.000 siparişi tarar; sınıra takılırsa `truncated` gelir.
+//
+// Bildirim zili siparişe `?q=#1234&open=1` ile gelir: arama kutusu bu numarayla
+// dolar ve `open=1` ise numarası tam eşleşen sipariş bir kez kendiliğinden açılır.
 export default function Orders() {
+  const [searchParams] = useSearchParams()
+  const urlQ = searchParams.get('q') ?? ''
+  const wantOpen = searchParams.get('open') === '1'
   const [offset, setOffset] = useState(0)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(urlQ)
+  const [seenUrlQ, setSeenUrlQ] = useState(urlQ)
+  // `open=1` isteğinin hangi arama için yerine getirildiği (bir kez açılır).
+  const [openedFor, setOpenedFor] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+
+  // Sayfa açıkken zilden yeni bir sipariş gelirse (aynı rota, yeni ?q=) aramayı ona çevir.
+  if (urlQ !== seenUrlQ) {
+    setSeenUrlQ(urlQ)
+    setSearch(urlQ)
+    setOffset(0)
+    setOpenedFor(null)
+  }
 
   const debouncedSearch = useDebounce(search)
 
@@ -48,6 +66,14 @@ export default function Orders() {
   })
 
   const orders = data?.items ?? []
+
+  // `open=1`: aranan numaranın sonucu gelince, numarası tam eşleşen siparişi bir kez aç.
+  if (wantOpen && urlQ && openedFor !== urlQ && data && !isFetching && debouncedSearch === urlQ) {
+    setOpenedFor(urlQ)
+    const no = Number(urlQ.replace('#', '').trim())
+    const hit = orders.find((o) => o.display_id === no)
+    if (hit) setSelectedId(hit.id)
+  }
 
   return (
     <>

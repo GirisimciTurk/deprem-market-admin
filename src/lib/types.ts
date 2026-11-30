@@ -216,3 +216,93 @@ export interface OperatorCustomer {
   has_account: boolean
   created_at: string
 }
+
+/** How a product / sub-order travels: the platform's cargo or the seller's own vehicle. */
+export type DeliveryMode = 'cargo' | 'seller'
+
+/** One il a seller delivers to and its fee (kuruş). */
+export interface DeliveryFee {
+  province: string
+  fee: number
+}
+
+/** GET /admin/v1/marketplace/sellers/{id}/delivery — the seller's own delivery. */
+export interface SellerDelivery {
+  active: boolean
+  /** Teslim süresi (gün). */
+  lead_days: number
+  /** Kuruş; null = her zaman ücretli. */
+  free_threshold: number | null
+  fees: DeliveryFee[]
+}
+
+/** GET/PUT /admin/v1/marketplace/products/{id}/delivery-mode. `fees` is empty for "cargo". */
+export interface ProductDelivery {
+  mode: DeliveryMode
+  seller_name?: string
+  active: boolean
+  lead_days?: number
+  free_threshold: number | null
+  fees: DeliveryFee[]
+}
+
+/** Delivery fields every sub-order (gobit `SellerOrder`) carries. */
+export interface SellerOrderDelivery {
+  delivery_mode?: DeliveryMode | ''
+  /** İl the seller delivers to (only for delivery_mode "seller"). */
+  delivery_province?: string
+  /** The seller's "Teslim ettim". */
+  delivery_claimed_at?: string | null
+  /** The shopper's "Teslim almadım". */
+  delivery_disputed_at?: string | null
+  delivery_dispute_note?: string
+  /** Non-empty when the parcel was booked through a carrier's API. */
+  carrier_shipment_id?: string
+}
+
+// --- Ödeme hesabı (iyzico pazaryeri alt üye kaydı) ---
+
+/** iyzico alt üye tipi: şahıs, şahıs şirketi, limited/anonim şirket. */
+export type PaymentAccountType = 'PERSONAL' | 'PRIVATE_COMPANY' | 'LIMITED_OR_JOINT_STOCK_COMPANY'
+
+/**
+ * iyzico kaydının durumu: missing (doldurulmadı), pending (kaydedildi, iyzico'ya
+ * henüz gönderilmedi), ready (iyzico alt üye anahtarı var), error (iyzico reddetti).
+ */
+export type PaymentAccountStatus = 'missing' | 'pending' | 'ready' | 'error'
+
+/** Satıcının ödeme hesabı (gobit dtm.PaymentAccount); PUT'ta yalnız form alanları gönderilir. */
+export interface PaymentAccount {
+  type: PaymentAccountType | ''
+  legal_company_title: string
+  tax_office: string
+  tax_number: string
+  identity_number: string
+  contact_name: string
+  contact_surname: string
+  iban: string
+  gsm_number: string
+  email: string
+  address: string
+  status: PaymentAccountStatus
+  submerchant_key: string
+  /** iyzico'nun ret mesajı (status = error). */
+  error: string
+  synced_at: string | null
+}
+
+/** Formun düzenlediği alanlar (durum alanları sunucunundur). */
+export type PaymentAccountInput = Pick<
+  PaymentAccount,
+  | 'type'
+  | 'legal_company_title'
+  | 'tax_office'
+  | 'tax_number'
+  | 'identity_number'
+  | 'contact_name'
+  | 'contact_surname'
+  | 'iban'
+  | 'gsm_number'
+  | 'email'
+  | 'address'
+>

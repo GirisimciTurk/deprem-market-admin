@@ -50,7 +50,7 @@ export function RevenueChart({
             <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `₺${v.toLocaleString('tr-TR')}`} />
             <Tooltip
               contentStyle={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', borderRadius: '8px', color: 'var(--text-primary)' }}
-              formatter={(value: any, _n: any, p: any) => [`₺${Number(value).toLocaleString('tr-TR')} • ${p?.payload?.orders ?? 0} sipariş`, 'Gelir']}
+              formatter={(value: unknown, _n: unknown, p: { payload?: { orders?: number } }) => [`₺${Number(value).toLocaleString('tr-TR')} • ${p?.payload?.orders ?? 0} sipariş`, 'Gelir']}
             />
             <Area type="monotone" dataKey="value" stroke="var(--accent-primary)" strokeWidth={2.5} fillOpacity={1} fill="url(#colorValue)" />
           </AreaChart>

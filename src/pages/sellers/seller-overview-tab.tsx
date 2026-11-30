@@ -1,6 +1,11 @@
 import { Link } from 'react-router-dom'
-import { Package, ShoppingBag, Wallet, Star, Percent } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { Package, ShoppingBag, Wallet, Star, Percent, Truck } from 'lucide-react'
+import { api } from '../../lib/api'
 import { formatMoney } from '../../lib/format'
+import type { SellerDelivery } from '../../lib/types'
+import { LoadingState } from '../../components/ui/Spinner'
+import { ErrorState } from '../../components/ui/StateBox'
 import type { SellerScorecard } from '../../lib/scorecard'
 import { bpsLabel, type SellerOverview, type SellerProduct, type SellerReturnRow } from './seller-detail-types'
 import { Kpi } from './seller-detail-ui'
@@ -49,6 +54,8 @@ export function OverviewTab({ data, products, returns, rating }: {
         </div>
       </div>
 
+      <DeliveryCard sellerId={data.seller.id} currency={cur} />
+
       {/* Komisyon bilgi notu */}
       <div className="card" style={{ padding: '16px 20px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
         <Percent size={18} style={{ color: 'var(--accent-primary)', flexShrink: 0, marginTop: 2 }} />
@@ -58,6 +65,66 @@ export function OverviewTab({ data, products, returns, rating }: {
           Ana mağaza ürünleri komisyonsuzdur (%0). Satıcının sabit oranını <em>Bilgiler & Ayarlar</em> sekmesinden değiştirebilirsiniz.
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Mağazanın kendi aracıyla teslimat ayarı (salt okunur; satıcı panelinden düzenlenir). */
+function DeliveryCard({ sellerId, currency }: { sellerId: string; currency?: string }) {
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['seller-delivery', sellerId],
+    queryFn: () => api.get<SellerDelivery>(`/admin/v1/marketplace/sellers/${sellerId}/delivery`),
+  })
+  const fees = data?.fees ?? []
+  const threshold = data?.free_threshold
+
+  return (
+    <div className="card" style={{ padding: '20px' }}>
+      <h3 style={{ fontSize: '0.95rem', fontWeight: 600, marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <Truck size={16} /> Mağaza Teslimatı
+        {data && (
+          <span className={`badge badge--${data.active ? 'success' : 'neutral'}`} style={{ marginLeft: 'auto' }}>
+            {data.active ? 'Aktif' : 'Pasif'}
+          </span>
+        )}
+      </h3>
+      {isLoading ? <LoadingState label="Teslimat ayarı yükleniyor..." />
+        : isError || !data ? <ErrorState message={(error as Error)?.message} onRetry={() => refetch()} />
+        : (
+          <>
+            <p className="muted" style={{ fontSize: '0.8rem', marginTop: '-6px', marginBottom: '14px', lineHeight: 1.5 }}>
+              Kargoya uygun olmayan ürünleri ("Mağaza kendi aracıyla teslim eder" işaretli) mağaza bu illere kendisi götürür.
+              Ayarı satıcı, satıcı panelinden düzenler.
+              {!data.active && ' Teslimat pasifken bu tür ürünler içeren sepetler teslim edilemez.'}
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '14px', marginBottom: '16px' }}>
+              <Kpi label="Teslim Süresi" value={data.lead_days > 0 ? `${data.lead_days} gün` : '—'} />
+              <Kpi label="Ücretsiz Teslimat Sınırı"
+                value={threshold == null ? 'Yok' : threshold === 0 ? 'Her siparişte' : formatMoney(threshold, currency)}
+                sub={threshold == null ? 'Teslimat her zaman ücretli' : threshold === 0 ? 'Teslimat her zaman ücretsiz' : 've üzeri sepette ücretsiz'} />
+              <Kpi label="Teslim Edilen İl" value={String(fees.length)} />
+            </div>
+            {fees.length === 0 ? (
+              <div className="muted" style={{ fontSize: '0.85rem' }}>Tanımlı il yok.</div>
+            ) : (
+              <div className="table-container" style={{ maxHeight: 320, overflowY: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr><th>İl</th><th style={{ textAlign: 'right' }}>Teslimat Ücreti</th></tr>
+                  </thead>
+                  <tbody>
+                    {fees.map((f) => (
+                      <tr key={f.province}>
+                        <td>{f.province}</td>
+                        <td className="nowrap" style={{ textAlign: 'right' }}>{f.fee > 0 ? formatMoney(f.fee, currency) : 'Ücretsiz'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
     </div>
   )
 }

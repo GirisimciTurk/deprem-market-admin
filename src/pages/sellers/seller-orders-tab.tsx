@@ -5,6 +5,7 @@ import Badge from '../../components/ui/Badge'
 import Pagination from '../../components/ui/Pagination'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { CarrierLogo } from '../../components/ui/CarrierLogo'
+import { DeliveryInfo, CarrierShipmentId, ConfirmDeliveryButton } from '../../components/DeliveryInfo'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
 import { useToast } from '../../components/ui/toast-context'
@@ -50,16 +51,17 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
     onSuccess: (r) => {
       setConfirmPay(false)
       const parts: string[] = []
-      if (r.paid_count > 0) parts.push(`${r.paid_count} aktarım ödendi (${formatMoney(r.paid_amount, cur)}).`)
-      if ((r.pending?.length ?? 0) > 0) parts.push(`${r.pending?.length} aktarım PayTR yanıtı bekliyor.`)
-      if (r.error_count > 0) parts.push(`${r.error_count} aktarım başarısız; PayTR panelini kontrol edin.`)
+      // iyzico'da "ödendi" = satıcının kalemleri onaylandı; parayı iyzico satıcının hesabına aktarır.
+      if (r.paid_count > 0) parts.push(`${r.paid_count} hakediş onaylandı (${formatMoney(r.paid_amount, cur)}); ödeme sağlayıcısı satıcının hesabına aktaracak.`)
+      if ((r.pending?.length ?? 0) > 0) parts.push(`${r.pending?.length} ödeme sağlayıcının yanıtını bekliyor.`)
+      if (r.error_count > 0) parts.push(`${r.error_count} onay yapılamadı; ayrıntı bildirimlerde.`)
       notify(parts.join(' ') || 'Ödenebilir sipariş yok.', r.error_count > 0 ? 'warning' : 'success')
       refresh()
     },
     onError: (e: Error) => {
       setConfirmPay(false)
       if (e instanceof ApiError && e.status === 503) {
-        notify('PayTR aktarımı bu sunucuda yapılandırılmamış; ödeme kaydedilmedi.', 'error')
+        notify('Ödeme sağlayıcısı (iyzico) bu sunucuda yapılandırılmamış; ödeme kaydedilmedi.', 'error')
       } else {
         notify(e.message, 'error')
       }
@@ -93,7 +95,7 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
           <option value="">Tümü</option>
           <option value="pending">Hakediş Bekleyen</option>
           <option value="eligible">Ödenebilir</option>
-          <option value="paying">Aktarımda</option>
+          <option value="paying">İşleniyor</option>
           <option value="paid">Ödenen</option>
         </select>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
@@ -108,8 +110,9 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
       </div>
 
       <p className="muted" style={{ fontSize: '0.78rem', marginBottom: '16px', marginTop: '-4px' }}>
-        Teslim edilen siparişler hakediş süresi dolunca ve açık iadesi yoksa ödenebilir olur. Ödeme, satıcının IBAN'ına
-        PayTR ile aktarılır; satıcının IBAN ve hesap sahibi bilgisi eksikse aktarım yapılmaz.
+        Teslim edilen siparişler hakediş süresi dolunca ve açık iadesi yoksa ödenebilir olur. Ödeme, satıcının kalemleri
+        iyzico'da onaylanarak yapılır; iyzico satıcının payını kendi aktarım takviminde satıcının IBAN'ına geçirir.
+        Satıcının iyzico alt üye kaydı ("Ödeme Hesabı (iyzico)" sekmesi) hazır değilse ödeme yapılamaz.
       </p>
 
       {isLoading ? <LoadingState label="Siparişler yükleniyor..." />
@@ -136,13 +139,16 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
                       <td className="nowrap" style={{ fontWeight: 600 }}>{formatMoney(o.due, o.currency_code)}</td>
                       <td>
                         <Badge status={subOrderStage(o.stage)} />
-                        {o.tracking_number && (
+                        {(o.tracking_number || o.carrier_shipment_id) && (
                           <div style={{ fontSize: '0.75rem', marginTop: 4, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                            {o.carrier && <CarrierLogo code={o.carrier} height={14} />}
-                            <span className="muted">{o.tracking_number}</span>
+                            {o.carrier && o.delivery_mode !== 'seller' && <CarrierLogo code={o.carrier} height={14} />}
+                            {o.tracking_number && <span className="muted">{o.tracking_number}</span>}
+                            <CarrierShipmentId id={o.carrier_shipment_id} />
                             {o.tracking_url && <a href={o.tracking_url} target="_blank" rel="noopener noreferrer" style={{ display: 'block', color: 'var(--accent-primary)' }}>Kargom Nerede?</a>}
                           </div>
                         )}
+                        <DeliveryInfo order={o} />
+                        <ConfirmDeliveryButton order={o} onDone={refresh} style={{ marginTop: 6 }} />
                       </td>
                       <td>
                         <Badge status={sellerPayoutStatus(o.payout_status)} />
@@ -165,8 +171,8 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
       {confirmPay && (
         <ConfirmDialog
           title="Ödenebilirleri Öde"
-          message={`"${sellerName}" için ödenebilir bakiye (${formatMoney(eligible, cur)}) PayTR ile satıcının IBAN'ına aktarılacak. Devam edilsin mi?`}
-          confirmLabel="Aktarımı Başlat"
+          message={`"${sellerName}" için ödenebilir bakiye (${formatMoney(eligible, cur)}) iyzico'ya onaylanacak; iyzico tutarı satıcının hesabına aktarır. Devam edilsin mi?`}
+          confirmLabel="Onayı Gönder"
           loading={payoutM.isPending}
           onConfirm={() => payoutM.mutate()}
           onCancel={() => setConfirmPay(false)}

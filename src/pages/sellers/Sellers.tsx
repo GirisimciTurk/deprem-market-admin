@@ -27,6 +27,7 @@ import { api } from '../../lib/api'
 import type { StatusMeta } from '../../lib/statusLabels'
 import type { ScorecardComparisonRow } from '../../lib/scorecard'
 import { bpsLabel, type Seller, type SellerStatus } from './seller-detail-types'
+import { paymentAccountStatus } from '../../lib/payment-account'
 import { OrdersTab } from './seller-orders-tab'
 
 const LIMIT = 20
@@ -355,7 +356,14 @@ export default function Sellers() {
                           )}
                         </td>
                         <td>
-                          <Badge status={statusBadge(s.status)} />
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                            <Badge status={statusBadge(s.status)} />
+                            {s.payment_status && (
+                              <Link to={`/sellers/${s.id}?tab=payment`} title="iyzico ödeme hesabı">
+                                <Badge status={{ ...paymentAccountStatus(s.payment_status), label: `iyzico: ${paymentAccountStatus(s.payment_status).label}` }} />
+                              </Link>
+                            )}
+                          </div>
                         </td>
                         <td>
                           <div className="row-actions" style={{ justifyContent: 'flex-end' }}>

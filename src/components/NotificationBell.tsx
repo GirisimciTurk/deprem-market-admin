@@ -17,6 +17,8 @@ import {
   Handshake,
   BadgeCheck,
   MessageSquareText,
+  Truck,
+  PackageX,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import './NotificationBell.css'
@@ -36,8 +38,16 @@ interface NotificationItem {
 
 const LIMIT = 50
 
-// Bildirim türü → simge ve açılacak ekran.
-const KINDS: Record<string, { icon: typeof Bell; path: string }> = {
+// Alt-sipariş bildirimlerinin (ref = alt-sipariş kimliği) başlığı "… sipariş #1234"
+// biçimindedir; alt-siparişten siparişe giden bir uç olmadığı için siparişler
+// sayfası bu numarayla aranıp eşleşen sipariş açılır. Numara yoksa yalnız liste açılır.
+const orderLink = (n: NotificationItem) => {
+  const no = /#(\d+)/.exec(n.title)?.[1]
+  return no ? `/orders?q=${encodeURIComponent(`#${no}`)}&open=1` : '/orders'
+}
+
+// Bildirim türü → simge, açılacak ekran ve (başlık sunucudan genel geliyorsa) tür etiketi.
+const KINDS: Record<string, { icon: typeof Bell; path: string | ((n: NotificationItem) => string); label?: string }> = {
   product_approval: { icon: PackagePlus, path: '/product-approvals' },
   brand_request: { icon: Bookmark, path: '/brands' },
   application_approved: { icon: Store, path: '/sellers' },
@@ -47,7 +57,7 @@ const KINDS: Record<string, { icon: typeof Bell; path: string }> = {
   return_received: { icon: Undo2, path: '/returns' },
   return_rejected: { icon: Undo2, path: '/returns' },
   order_refunded: { icon: Undo2, path: '/orders' },
-  payout_failed: { icon: Wallet, path: '/sellers' },
+  payout_failed: { icon: Wallet, path: '/sellers', label: 'Hakediş onayı yapılamadı' },
   payout_review: { icon: Wallet, path: '/sellers' },
   stock_low: { icon: Boxes, path: '/inventory' },
   service_requested: { icon: HardHat, path: '/service-requests' },
@@ -56,6 +66,15 @@ const KINDS: Record<string, { icon: typeof Bell; path: string }> = {
   application_new: { icon: Handshake, path: '/resellers' },
   expert_card: { icon: BadgeCheck, path: '/expert-cards' },
   expert_request: { icon: MessageSquareText, path: '/expert-requests' },
+  delivery_disputed: { icon: Truck, path: orderLink, label: 'Müşteri teslimata itiraz etti' },
+  parcel_returned: { icon: PackageX, path: orderLink, label: 'Kargo gönderisi iade oldu' },
+  parcel_canceled: { icon: PackageX, path: orderLink, label: 'Kargo gönderisi iptal edildi' },
+  // ref = satıcı kimliği: satıcının "Ödeme Hesabı (iyzico)" sekmesi açılır.
+  submerchant_failed: {
+    icon: Landmark,
+    path: (n) => (n.ref ? `/sellers/${encodeURIComponent(n.ref)}?tab=payment` : '/sellers'),
+    label: 'Satıcı ödeme hesabı (iyzico) reddedildi',
+  },
 }
 
 function timeAgo(iso: string): string {
@@ -107,7 +126,7 @@ export default function NotificationBell() {
     if (!n.read_at) markRead.mutate(n.id)
     setOpen(false)
     const path = KINDS[n.kind]?.path
-    if (path) navigate(path)
+    if (path) navigate(typeof path === 'function' ? path(n) : path)
   }
 
   return (
@@ -143,6 +162,7 @@ export default function NotificationBell() {
             ) : (
               items.map((n) => {
                 const Icon = KINDS[n.kind]?.icon ?? FileText
+                const kindLabel = KINDS[n.kind]?.label
                 return (
                   <button
                     key={n.id}
@@ -154,6 +174,7 @@ export default function NotificationBell() {
                       <Icon size={16} />
                     </span>
                     <span className="notif__text">
+                      {kindLabel && <span className="notif__kind">{kindLabel}</span>}
                       <span className="notif__title">{n.title}</span>
                       {n.detail && <span className="notif__body">{n.detail}</span>}
                       <span className="notif__time">{timeAgo(n.created_at)}</span>

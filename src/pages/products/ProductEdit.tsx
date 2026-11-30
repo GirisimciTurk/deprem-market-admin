@@ -30,6 +30,7 @@ import Header from '../../components/layout/Header'
 import Badge from '../../components/ui/Badge'
 import { productStatus } from '../../lib/statusLabels'
 import CertificationsManager from './CertificationsManager'
+import DeliveryModeCard from './DeliveryModeCard'
 import { api } from '../../lib/api'
 import { toMajor, toMinor } from '../../lib/format'
 import {
@@ -1526,6 +1527,9 @@ export default function ProductEdit() {
                   </div>
                 </div>
               </div>
+
+              {/* Teslim şekli: kargo ya da mağazanın kendi aracı (ayrı uçla kaydedilir) */}
+              {productId && <DeliveryModeCard productId={productId} />}
             </div>
           </div>
         )}

@@ -1,6 +1,8 @@
 /** Satıcı ekranlarının (Sellers, SellerDetail ve sekmeleri) paylaştığı gobit veri tipleri.
  *  Tutarlar kuruş, oranlar baz puandır (`*_bps`, 1000 = %10). */
 
+import type { SellerOrderDelivery } from '../../lib/types'
+
 /** Karne & Analitik sekmesinin ve başlıktaki puanın varsayılan analitik penceresi (gün). */
 export const PERFORMANCE_DAYS = 30
 
@@ -9,6 +11,8 @@ export type CarrierCode = 'yurtici' | 'mng' | 'ptt'
 
 /** GET /admin/v1/marketplace/sellers[/{id}] öğesi. */
 export interface Seller {
+  /** iyzico ödeme hesabının durumu (dtm/iyzico.go): missing | pending | ready | error. */
+  payment_status?: string
   id: string
   handle: string
   name: string
@@ -85,8 +89,8 @@ export interface SellerReturnRow {
   created_at: string
 }
 
-/** Satıcının alt-siparişi (gobit `SellerOrder`). */
-export interface SellerOrderRow {
+/** Satıcının alt-siparişi (gobit `SellerOrder`); teslim şekli alanları `SellerOrderDelivery`'den. */
+export interface SellerOrderRow extends SellerOrderDelivery {
   id: string
   order_id: string
   display_id: number
