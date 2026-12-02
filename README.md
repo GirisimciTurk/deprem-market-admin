@@ -1,6 +1,6 @@
 # depremTek Yönetim Paneli (Kontrol Merkezi)
 
-depremtek.market pazaryerinin operatör paneli: satıcılar, ürün onayları, moderasyon
+depremtek.com pazaryerinin operatör paneli: satıcılar, ürün onayları, moderasyon
 (yorumlar, sorular, mesajlaşmalar), uzman kartları, hizmet/HavarTek talepleri, komisyon,
 kargo tarifesi, sözleşmeler, faturalar, analitik ve ayarlar. Satış operasyonu (ürün ekleme,
 stok, kargolama) satıcı panelindedir (`deprem-market-vendor`).
@@ -18,7 +18,7 @@ gömer; canlıda Docker build-arg olarak verilir (bkz. `Dockerfile`).
 |---|---|
 | `VITE_GOBIT_BACKEND_URL` | gobit arka ucunun adresi (varsayılan `http://localhost:9100`). Geliştirmede CORS'a takılmamak için `/gobit` verilebilir; `vite.config.ts` bunu `localhost:9100`'e vekiller. |
 | `VITE_GOBIT_PUBLISHABLE_KEY` | gobit vitrin anahtarı (`pk_…`). Yalnız giriş öncesi şifre sıfırlama uçlarında kullanılır; gizli değildir. |
-| `VITE_STOREFRONT_URL` | Vitrin adresi, bölge önekiyle (ör. `https://depremtek.market/tr`); ürün ve uzman profili bağlantıları için. |
+| `VITE_STOREFRONT_URL` | Vitrin adresi, bölge önekiyle (ör. `https://depremtek.com/tr`); ürün ve uzman profili bağlantıları için. |
 
 ## Komutlar
 

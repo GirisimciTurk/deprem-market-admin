@@ -6,7 +6,7 @@
 // Cloudflare R2'nin public geliştirme alan adı (pub-*.r2.dev) Türkiye'de bazı
 // internet sağlayıcılarınca SNI bazlı TCP RST ile engellenebiliyor → görseller
 // "ERR_CONNECTION_RESET" verir. Çözüm: bu URL'leri kendi alan adımızdaki nginx
-// /r2/ reverse-proxy'si üzerinden sun (api.depremtek.market TR'den erişilebilir).
+// /r2/ reverse-proxy'si üzerinden sun (api.depremtek.com TR'den erişilebilir).
 import { API_BASE } from './auth'
 
 const R2_PUBLIC_HOST = 'pub-972575e25eda4755b1250ca6be181153.r2.dev'

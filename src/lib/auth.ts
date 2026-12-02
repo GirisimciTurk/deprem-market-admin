@@ -10,7 +10,7 @@ export const API_BASE = (import.meta.env.VITE_GOBIT_BACKEND_URL || 'http://local
 export const PUBLISHABLE_KEY = import.meta.env.VITE_GOBIT_PUBLISHABLE_KEY || ''
 
 /** Vitrin adresi (bölge önekiyle): ürün ve profil bağlantıları için. */
-export const STOREFRONT_URL = (import.meta.env.VITE_STOREFRONT_URL || 'https://depremtek.market/tr').replace(/\/$/, '')
+export const STOREFRONT_URL = (import.meta.env.VITE_STOREFRONT_URL || 'https://depremtek.com/tr').replace(/\/$/, '')
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)

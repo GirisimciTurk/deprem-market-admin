@@ -4,7 +4,7 @@ import { displayUrlWith, isOwnUploadPath } from './image-url'
 // Saklanan değer yükleme ucunun cevabıdır; panel yalnızca gösterirken arka ucun
 // adresini ekler. Geliştirmede API_BASE "/gobit" (Vite vekili), üretimde https.
 describe('displayUrlWith', () => {
-  for (const base of ['/gobit', 'https://api.depremtek.market']) {
+  for (const base of ['/gobit', 'https://api.depremtek.com']) {
     it(`${base}: kendi göreli yükleme adresini bağlar`, () => {
       expect(displayUrlWith(base, '/files/01ABC.webp')).toBe(`${base}/files/01ABC.webp`)
       expect(displayUrlWith(base, '/dtm/documents/doc_1')).toBe(`${base}/dtm/documents/doc_1`)

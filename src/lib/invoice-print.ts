@@ -109,7 +109,7 @@ export function printInvoice(inv: PrintableInvoice) {
 </style></head>
 <body><div class="wrap">
   <div class="top">
-    <div><div class="brand">depremtek.market</div><div class="muted" style="margin-top:4px">${esc(inv.issuer_name)}</div></div>
+    <div><div class="brand">depremtek.com</div><div class="muted" style="margin-top:4px">${esc(inv.issuer_name)}</div></div>
     <div class="doc">
       <div class="t">${typeLabel}</div>
       <div class="n">Belge No: <b>${esc(inv.invoice_number || inv.draft_number)}</b></div>
@@ -149,7 +149,7 @@ export function printInvoice(inv: PrintableInvoice) {
   </div>
 
   <div class="foot">
-    Bu belge depremtek.market üzerinden ${esc(dateStr)} tarihinde oluşturulmuştur. Fiyatlar KDV dahildir.
+    Bu belge depremtek.com üzerinden ${esc(dateStr)} tarihinde oluşturulmuştur. Fiyatlar KDV dahildir.
     ${!inv.invoice_number ? 'Resmi fatura numarası girilmemiştir (taslak).' : ''}
   </div>
 </div>
