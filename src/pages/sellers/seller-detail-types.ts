@@ -43,6 +43,10 @@ export interface Earnings {
   total_returned: number
   total_shipping: number
   total_cargo_fee: number
+  /** %1 e-ticaret stopajı (kesilen; total_earning/bakiye zaten bundan net). */
+  total_stopaj?: number
+  /** 0 = ana mağaza (stopajdan muaf), yoksa platform oranı (100 = %1). */
+  stopaj_rate_bps?: number
   total_earning: number
   pending_balance: number
   eligible_balance: number
@@ -102,6 +106,10 @@ export interface SellerOrderRow extends SellerOrderDelivery {
   shipping_allocated: number
   item_count: number
   returned_earning: number
+  /** Satışta kesilen %1 e-ticaret stopajı. */
+  stopaj_amount?: number
+  /** İadeyle geri verilen stopaj; `due` zaten (stopaj_amount − returned_stopaj) kadar net. */
+  returned_stopaj?: number
   /** Platformun satıcıya borcu (hakediş tutarı). */
   due: number
   fulfillment_status: string

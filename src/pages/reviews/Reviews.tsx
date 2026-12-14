@@ -226,7 +226,8 @@ export default function Reviews() {
 
   const moderate = useMutation({
     mutationFn: ({ id, status, note }: { id: string; status: 'approved' | 'rejected'; note?: string }) =>
-      api.post(`/admin/v1/reviews/${id}/status`, note ? { status, note } : { status }),
+      // dtm'nin yolu: satın alıp teslim almış bir müşterinin yazmadığı yorum onaylanmaz.
+      api.post(`/admin/v1/marketplace/product-reviews/${id}/status`, note ? { status, note } : { status }),
     onSuccess: (_r, vars) => {
       notify(vars.status === 'approved' ? 'Yorum yayınlandı.' : 'Yorum reddedildi.')
       queryClient.invalidateQueries({ queryKey: ['reviews'] })

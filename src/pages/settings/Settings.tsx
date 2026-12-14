@@ -32,10 +32,10 @@ export default function SettingsPage() {
 
   // Local Form States
   const [storeDetails, setStoreDetails] = useState<StoreDetails>({
-    storeName: 'Deprem Market',
-    email: 'destek@depremmarket.com',
-    phone: '+90 850 000 0000',
-    address: 'İstanbul, Türkiye'
+    storeName: 'depremtek.com',
+    email: 'bilgi@depremtek.com',
+    phone: '0850 241 70 00',
+    address: 'Halkalı Merkez Mah. Fatih Cad. No:112/2 Küçükçekmece / İstanbul'
   })
 
   const [navLinks, setNavLinks] = useState<NavLink[]>([
@@ -45,15 +45,15 @@ export default function SettingsPage() {
 
   const [announcement, setAnnouncement] = useState<Announcement>({
     enabled: true,
-    message: '500 TL ve Üzeri Alışverişlerinizde Kargo Bedava!',
+    message: "Deprem hazırlığınız için doğru ürünler depremtek.com'da",
     backgroundColor: '#F08C1A',
     textColor: '#ffffff'
   })
 
   const [cookieConsent, setCookieConsent] = useState<CookieConsent>({
     enabled: true,
-    title: 'Çerez Politikası',
-    message: 'Size en iyi deneyimi sunabilmek için sitemizde çerezler kullanmaktayız.',
+    title: 'Çerez Tercihleri',
+    message: 'Sitemizde yalnızca çalışması için zorunlu çerezler ile onayınıza bağlı analitik çerezler (Google Analytics ve kendi ziyaret istatistiklerimiz) kullanılır; reklam/pazarlama çerezi kullanılmaz. Tercihinizi sayfa altındaki "Çerez tercihleri" bağlantısından değiştirebilirsiniz.',
     acceptLabel: 'Kabul Et',
     declineLabel: 'Reddet'
   })

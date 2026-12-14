@@ -39,6 +39,7 @@ import {
   BadgeCheck,
   Inbox,
   Megaphone,
+  Landmark,
 } from 'lucide-react'
 import './Sidebar.css'
 
@@ -68,6 +69,7 @@ const navGroups: { title: string | null; items: { path: string; icon: typeof Pac
       { path: '/havar-requests', icon: Plane, label: 'HavarTek Talepleri' },
       { path: '/seller-contracts', icon: FileSignature, label: 'Sözleşmeler' },
       { path: '/commission-rules', icon: Calculator, label: 'Komisyon Oranları' },
+      { path: '/stopaj', icon: Landmark, label: 'E-ticaret Stopajı' },
       { path: '/cargo-tariff', icon: Truck, label: 'Kargo Tarifesi' },
     ],
   },
@@ -130,10 +132,10 @@ export default function Sidebar() {
     <aside className={`sidebar ${collapsed ? 'sidebar--collapsed' : ''}`}>
       <div className="sidebar__header">
         <div className="sidebar__logo">
-          {/* depremTek resmi marka logosu (storefront ile ortak) */}
+          {/* depremtek.com resmi marka logosu (storefront ile ortak) */}
           <img
             src="/images/depremtek-logo.webp"
-            alt="depremTek"
+            alt="depremtek.com"
             className="sidebar__logo-img"
           />
           {!collapsed && (

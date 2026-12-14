@@ -144,7 +144,7 @@ export function SettingsTab({ seller, accountCount, onSaved }: { seller: Seller;
 
       <Section title="Komisyon & Kargo">
         <Grid>
-          <Field label={seller.is_house ? 'Sabit Komisyon Oranı (%) — ana mağaza %0' : 'Sabit Komisyon Oranı (%)'}>
+          <Field label={seller.is_house ? 'Sabit Komisyon Oranı (%) — ana mağaza %0' : 'Sabit Komisyon Oranı (%) — standart %8 + KDV'}>
             <input type="number" min={0} max={100} step={0.5} value={form.commission_rate} disabled={seller.is_house}
               onChange={(e) => set('commission_rate', Number(e.target.value))} />
           </Field>
@@ -157,7 +157,7 @@ export function SettingsTab({ seller, accountCount, onSaved }: { seller: Seller;
           </Field>
         </Grid>
         <p className="muted" style={{ fontSize: '0.78rem', marginTop: '-4px' }}>
-          Kategori bazlı komisyon kuralı olan ürünlerde o kural önceliklidir; kural yoksa bu sabit oran uygulanır.
+          Standart komisyon tüm kategorilerde %8 + KDV'dir. İstisnai bir kategori kuralı olan ürünlerde o kural önceliklidir; kural yoksa bu sabit oran uygulanır.
           Ücretsiz kargo eşiği müşterinin bu satıcının ürünleri için ödeyeceği kargo ücretini belirler: sepetteki her
           satıcının ürünleri ayrı bir koli sayılır ve desi tarifesine göre ücretlendirilir. Satıcının ürünlerinin ara
           toplamı eşiğe ulaşırsa o satıcının kargosu müşteriye ücretsizdir ve kargo maliyetini satıcı üstlenir.

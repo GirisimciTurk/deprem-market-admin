@@ -93,7 +93,7 @@ export default function CommissionRules() {
 
   return (
     <>
-      <Header title="Komisyon Oranları" subtitle="Kategori bazlı komisyon oranlarını belirleyin ve yönetin" />
+      <Header title="Komisyon Oranları" subtitle="Standart komisyon tüm kategorilerde %8 + KDV; istisnai kategori oranlarını buradan yönetin" />
 
       <div style={{ padding: '24px' }}>
         {/* Info note */}
@@ -114,8 +114,9 @@ export default function CommissionRules() {
         >
           <Info size={18} style={{ flexShrink: 0, marginTop: '1px', color: 'var(--accent-primary)' }} />
           <span>
-            Bir kategoriye komisyon oranı belirlerseniz, o kategorideki tüm ürünler için bu oran geçerli olur.
-            Oran belirlenmeyen kategorilerde satıcının kendi komisyon oranı kullanılır (ana mağaza her zaman %0).
+            Sözleşmedeki (EK-1) standart komisyon tüm kategorilerde %8 + KDV'dir; kategori oranı yalnızca istisnai durumlar içindir.
+            Bir kategoriye oran belirlerseniz o kategorideki ürünler için bu oran geçerli olur; oran belirlenmeyen
+            kategorilerde satıcının kendi komisyon oranı kullanılır (ana mağaza her zaman %0).
           </span>
         </div>
 

@@ -37,6 +37,7 @@ const CargoTariff = lazy(() => import('./pages/cargo-tariff/CargoTariff'))
 const SellerContracts = lazy(() => import('./pages/seller-contracts/SellerContracts'))
 const ProductApprovals = lazy(() => import('./pages/product-approvals/ProductApprovals'))
 const CommissionRules = lazy(() => import('./pages/commission-rules/CommissionRules'))
+const Stopaj = lazy(() => import('./pages/stopaj/Stopaj'))
 const CategoryAttributes = lazy(() => import('./pages/category-attributes/CategoryAttributes'))
 const Brands = lazy(() => import('./pages/brands/Brands'))
 const Invoices = lazy(() => import('./pages/invoices/Invoices'))
@@ -88,6 +89,7 @@ export default function App() {
                     <Route path="/product-approvals" element={<RoleGuard><ProductApprovals /></RoleGuard>} />
                     <Route path="/categories" element={<RoleGuard><Categories /></RoleGuard>} />
                     <Route path="/commission-rules" element={<RoleGuard><CommissionRules /></RoleGuard>} />
+                    <Route path="/stopaj" element={<RoleGuard><Stopaj /></RoleGuard>} />
                     <Route path="/category-attributes" element={<RoleGuard><CategoryAttributes /></RoleGuard>} />
                     <Route path="/brands" element={<RoleGuard><Brands /></RoleGuard>} />
                     <Route path="/invoices" element={<RoleGuard><Invoices /></RoleGuard>} />

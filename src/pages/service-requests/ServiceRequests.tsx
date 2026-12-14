@@ -29,7 +29,9 @@ import {
   servicePaymentStatus,
   serviceOfferDecision,
   servicePayoutStatus,
+  serviceEscrowStatus,
 } from '../../lib/statusLabels'
+import { phasePaymentState, releaseReached, stopajLabel } from '../../lib/service-payment'
 import { formatMoney, formatDate, formatDateShort, toMajor, toMinor } from '../../lib/format'
 
 const LIMIT = 20
@@ -46,14 +48,35 @@ interface ServiceOfferItem {
 
 type ServicePhase = 'survey' | 'deposit' | 'balance'
 
+/** Kesinleşmiş tahsilat. iyzico = kartla ödendi, onaylanana dek iyzico'da (emanet) durur;
+ *  manual = operatörün istisnai havale/EFT kaydı. */
 interface ServicePayment {
   phase: ServicePhase
   amount: number
-  method: 'manual'
-  status: 'paid'
+  method: 'manual' | 'iyzico'
+  status: 'paid' | 'approved' | 'refunded'
   reference?: string
   paid_at: string
+  approved_at?: string | null
+  refunded_at?: string | null
+  commission_amount?: number
+  stopaj_amount?: number
+  net_amount?: number
+  session_id?: string
 }
+
+/** iyzico ödeme denemesi (en yeniden eskiye). */
+interface ServiceCheckout {
+  id: string
+  phase: ServicePhase
+  amount: number
+  status: 'pending' | 'paid' | 'failed' | 'refunded' | 'approved'
+  created_at: string
+  paid_at: string | null
+  failure: string
+}
+
+type EscrowStatus = 'none' | 'held' | 'waiting_window' | 'releasing' | 'released' | 'refunding' | 'refunded' | 'failed'
 
 interface Installer {
   kind: 'location' | 'expert'
@@ -112,14 +135,30 @@ interface ServiceJob {
   payment_status: 'none' | 'survey_paid' | 'deposit_paid' | 'paid'
   paid_total: number
   payments: ServicePayment[] | null
+  checkouts?: ServiceCheckout[] | null
   commission_rate_bps: number | null
   commission_amount: number | null
+  /** İşin toplam %1 e-ticaret stopajı; ana mağazada 0. */
+  stopaj_amount?: number | null
+  /** 0 = ana mağaza (muaf), yoksa platform oranı (100 = %1). */
+  stopaj_rate_bps?: number
+  /** Bayiye net: komisyon VE stopaj düşülmüş. */
   payout_amount: number | null
   payout_status: 'pending' | 'eligible' | 'paid'
   payout_id?: string
   payout_paid_at?: string | null
   payout_reference?: string
   rejected_seller_ids?: string[]
+  escrow_status?: EscrowStatus
+  /** İşin ilk kez montaj_yapildi/tamamlandi olduğu an. */
+  work_done_at?: string | null
+  /** iyzico onayına izin verilen an (work_done_at + hakediş süresi). */
+  release_at?: string | null
+  payout_rail?: '' | 'manual' | 'iyzico'
+  payout_failure?: string
+  due_phases?: ServicePhase[]
+  /** iyzico bu sunucuda yapılandırılmış mı. */
+  online_payment?: boolean
 }
 
 interface AdminSeller {
@@ -399,12 +438,17 @@ function RequestDetail({ id, initial, sellers, sellerName, onClose }: DetailProp
     onSuccess: (d) => {
       refresh(d.service_request)
       setConfirmPayout(false)
-      notify(d.payout_amount != null ? `Bayiye aktarım kaydedildi (${formatMoney(d.payout_amount)}).` : 'Bayi ödemesi kaydedildi.')
+      if (d.service_request?.payout_rail === 'iyzico' || d.service_request?.escrow_status === 'released' || d.service_request?.escrow_status === 'releasing') {
+        notify(d.message || "iyzico onayı verildi; iyzico satıcının payını hesabına aktaracak.")
+      } else {
+        notify(d.payout_amount != null ? `Bayiye aktarım kaydedildi (${formatMoney(d.payout_amount)}).` : 'Bayi ödemesi kaydedildi.')
+      }
     },
     onError: (e: Error) => { setConfirmPayout(false); onError(e) },
   })
 
   const busy = patchM.isPending || assignM.isPending || paymentM.isPending || payoutM.isPending
+  const iyzicoJob = req ? isIyzicoJob(req) : false
 
   if (!req) {
     return (
@@ -431,9 +475,11 @@ function RequestDetail({ id, initial, sellers, sellerName, onClose }: DetailProp
       />
       {confirmPayout && (
         <ConfirmDialog
-          title="Bayiye Aktarım"
-          message={`Bayiye net ${formatMoney(req.payout_amount ?? 0)} ödendi olarak kaydedilecek. Banka havalesini yaptıktan sonra onaylayın.`}
-          confirmLabel="Aktarımı Kaydet"
+          title={iyzicoJob ? 'iyzico Onayı (Hakediş Serbest Bırakma)' : 'Bayiye Aktarım'}
+          message={iyzicoJob
+            ? `iyzico'da tutulan tutar onaylanacak; iyzico bayiye net ${formatMoney(req.payout_amount ?? 0)} aktaracak (komisyon ve ${stopajLabel(req.stopaj_rate_bps)} düşülmüş). Onaydan sonra kartla iade yapılamaz. Devam edilsin mi?`
+            : `Bayiye net ${formatMoney(req.payout_amount ?? 0)} ödendi olarak kaydedilecek. Banka havalesini yaptıktan sonra onaylayın.`}
+          confirmLabel={iyzicoJob ? 'iyzico Onayını Ver' : 'Aktarımı Kaydet'}
           loading={payoutM.isPending}
           onConfirm={() => payoutM.mutate(payoutRef)}
           onCancel={() => setConfirmPayout(false)}
@@ -476,6 +522,23 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
   const assignedName = req.seller_id ? sellerName.get(req.seller_id) ?? `#${req.seller_id.slice(-6)}` : null
   const rejected = (req.rejected_seller_ids ?? []).map((sid) => sellerName.get(sid) ?? `#${sid.slice(-6)}`)
   const payoutPaid = req.payout_status === 'paid'
+  const stopajTitle = stopajLabel(req.stopaj_rate_bps)
+  // Kartla (iyzico) ödenen iş: bayi hakedişi iyzico onayıyla serbest bırakılır, havaleyle değil.
+  const iyzico = isIyzicoJob(req)
+  const releaseOk = releaseReached(req.release_at)
+  const iyzicoApprovable =
+    releaseOk && (req.escrow_status === 'waiting_window' || req.escrow_status === 'failed' || req.escrow_status === 'held')
+  const iyzicoBlockReason = iyzicoApprovable
+    ? ''
+    : req.escrow_status === 'releasing' ? 'Onay işleniyor; iyzico yanıtı bekleniyor (saatlik yeniden denenir).'
+    : req.escrow_status === 'refunding' || req.escrow_status === 'refunded' ? 'Ödeme müşteriye iade edildiği için onay verilemez.'
+    : !req.release_at ? 'İş bitmeden (montaj yapıldı / tamamlandı) onay verilemez.'
+    : !releaseOk ? `İptal/iade süresi ${formatDate(req.release_at)} tarihinde dolar; o zamana kadar onay verilemez.`
+    : 'Onaylanacak iyzico tahsilatı yok.'
+  // Durumu gösterilecek fazlar: tutarı tanımlı olanlar + ödemesi/denemesi olanlar.
+  const statusPhases = (['survey', 'deposit', 'balance'] as ServicePhase[]).filter(
+    (p) => configuredPhases.includes(p) || paidPhases.has(p) || (req.checkouts ?? []).some((c) => c.phase === p)
+  )
   const details = (req.details && typeof req.details === 'object' ? req.details : {}) as Record<string, unknown>
   const detailEntries = Object.entries(details).filter(([, v]) => v != null && v !== '')
 
@@ -708,8 +771,8 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
             <Field label="Bakiye">
               <input type="text" inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} placeholder="0" style={{ width: 110 }} />
             </Field>
-            <Field label="Komisyon %">
-              <input type="text" inputMode="decimal" value={commissionRate} onChange={(e) => setCommissionRate(e.target.value)} placeholder="10" style={{ width: 90 }} />
+            <Field label="Komisyon % (standart 8 + KDV)">
+              <input type="text" inputMode="decimal" value={commissionRate} onChange={(e) => setCommissionRate(e.target.value)} placeholder="8" style={{ width: 90 }} />
             </Field>
           </div>
           <button
@@ -721,11 +784,51 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
             Ödeme Bilgilerini Kaydet
           </button>
 
-          {/* Manuel tahsilat (havale/EFT ya da yüz yüze): her faz bir kez kaydedilir */}
-          {configuredPhases.length > 0 && (
+          {/* Faz bazında ödeme durumu (iyzico kartla ödeme + istisnai manuel kayıt) */}
+          {statusPhases.length > 0 && (
             <div style={{ marginTop: 14, borderTop: '1px solid var(--border-primary)', paddingTop: 12 }}>
               <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-                Tahsilat Kaydı (havale/EFT veya yüz yüze alınan ödeme; her faz kendi tutarıyla bir kez kaydedilir):
+                Faz Bazında Ödeme Durumu{req.online_payment === false ? ' (iyzico bu sunucuda yapılandırılmamış)' : ''}
+              </div>
+              <table style={{ fontSize: 12 }}>
+                <tbody>
+                  {statusPhases.map((phase) => {
+                    const st = phasePaymentState(phase, req.payments, req.checkouts)
+                    const pay = (req.payments ?? []).find((p) => p.phase === phase)
+                    const last = (req.checkouts ?? []).find((c) => c.phase === phase)
+                    return (
+                      <tr key={phase}>
+                        <td>{PHASE_LABEL[phase]}</td>
+                        <td style={{ textAlign: 'right' }}>{formatMoney(pay?.amount ?? req[PHASE_FIELD[phase]] ?? 0)}</td>
+                        <td>
+                          <Badge status={st} />
+                          {st.failure && <div style={{ color: 'var(--accent-danger)', marginTop: 2 }}>{st.failure}</div>}
+                          {!pay && (req.due_phases ?? []).includes(phase) && (
+                            <div style={{ color: 'var(--text-tertiary)', marginTop: 2 }}>Müşteri şu an kartla ödeyebilir.</div>
+                          )}
+                        </td>
+                        <td style={{ color: 'var(--text-tertiary)' }}>
+                          {pay
+                            ? pay.refunded_at ? `İade: ${formatDateShort(pay.refunded_at)}`
+                              : pay.approved_at ? `Onay: ${formatDateShort(pay.approved_at)}`
+                              : `Ödeme: ${formatDateShort(pay.paid_at)}`
+                            : last ? `Son deneme: ${formatDateShort(last.created_at)}` : '—'}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* İstisnai manuel tahsilat (havale/EFT): olağan yol müşterinin iyzico ile kartla ödemesidir */}
+          {configuredPhases.length > 0 && (
+            <div style={{ marginTop: 14, borderTop: '1px solid var(--border-primary)', paddingTop: 12 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>İstisnai manuel tahsilat kaydı (havale/EFT)</div>
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+                Olağan yol, müşterinin vitrinde iyzico ile kartla ödemesidir; tutar iş bitip iade süresi dolana dek iyzico'da tutulur.
+                Bunu yalnız müşteri istisnai olarak havale/EFT yaptıysa kullanın; her faz kendi tutarıyla bir kez kaydedilir.
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <input type="text" value={paymentRef} onChange={(e) => setPaymentRef(e.target.value)} placeholder="Dekont / referans (isteğe bağlı)" style={{ width: 220 }} />
@@ -738,7 +841,7 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
                       disabled={busy || paid || payoutPaid}
                       onClick={() => onPayment(phase, paymentRef)}
                     >
-                      {paid ? `${PHASE_LABEL[phase]} ✓` : `${PHASE_LABEL[phase]} Tahsil Edildi (${formatMoney(req[PHASE_FIELD[phase]] ?? 0)})`}
+                      {paid ? `${PHASE_LABEL[phase]} ✓` : `${PHASE_LABEL[phase]} havale/EFT ile alındı (${formatMoney(req[PHASE_FIELD[phase]] ?? 0)})`}
                     </button>
                   )
                 })}
@@ -751,13 +854,26 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
             <div style={{ marginTop: 12 }}>
               <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 6 }}>Tahsilat Dökümü</div>
               <table style={{ fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th>Faz</th>
+                    <th style={{ textAlign: 'right' }}>Tutar</th>
+                    <th>Yöntem</th>
+                    <th style={{ textAlign: 'right' }}>Komisyon</th>
+                    <th style={{ textAlign: 'right' }}>{stopajTitle}</th>
+                    <th style={{ textAlign: 'right' }}>Bayiye Net</th>
+                    <th>Tarih</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {req.payments.map((p, i) => (
                     <tr key={i}>
                       <td>{PHASE_LABEL[p.phase] ?? p.phase}</td>
                       <td style={{ textAlign: 'right' }}>{formatMoney(p.amount)}</td>
-                      <td>Manuel{p.reference ? ` · ${p.reference}` : ''}</td>
-                      <td><Badge status={{ variant: 'success', label: 'Ödendi' }} /></td>
+                      <td>{p.method === 'iyzico' ? 'iyzico (kart)' : 'Manuel (havale/EFT)'}{p.reference ? ` · ${p.reference}` : ''}</td>
+                      <td style={{ textAlign: 'right' }}>{p.commission_amount != null ? formatMoney(p.commission_amount) : '—'}</td>
+                      <td style={{ textAlign: 'right' }}>{p.stopaj_amount != null ? formatMoney(p.stopaj_amount) : '—'}</td>
+                      <td style={{ textAlign: 'right' }}>{p.net_amount != null ? formatMoney(p.net_amount) : '—'}</td>
                       <td style={{ color: 'var(--text-tertiary)' }}>{formatDateShort(p.paid_at)}</td>
                     </tr>
                   ))}
@@ -772,32 +888,70 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
         </div>
       </div>
 
-      {/* ───────── PAYOUT (BAYİYE AKTARIM) ───────── */}
+      {/* ───────── PAYOUT (BAYİYE AKTARIM / iyzico ONAYI) ───────── */}
       <div>
         <SectionTitle icon={<Wallet size={15} />}>Bayi Hakedişi / Aktarım</SectionTitle>
         <div style={panel}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Badge status={servicePayoutStatus(req.payout_status)} />
-            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-              Komisyon (%{((req.commission_rate_bps ?? 0) / 100).toLocaleString('tr-TR')}):{' '}
-              <strong style={{ color: 'var(--text-primary)' }}>{req.commission_amount != null ? formatMoney(req.commission_amount) : '—'}</strong>
-            </span>
-            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-              Bayiye Net:{' '}
-              <strong style={{ color: 'var(--accent-primary)' }}>{req.payout_amount != null ? formatMoney(req.payout_amount) : '—'}</strong>
-            </span>
+            {iyzico && <Badge status={serviceEscrowStatus(req.escrow_status)} />}
           </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto auto', justifyContent: 'start', columnGap: 16, rowGap: 4, fontSize: 13 }}>
+            <span style={{ color: 'var(--text-tertiary)' }}>Komisyon (%{((req.commission_rate_bps ?? 0) / 100).toLocaleString('tr-TR')})</span>
+            <strong>{req.commission_amount != null ? formatMoney(req.commission_amount) : '—'}</strong>
+            <span style={{ color: 'var(--text-tertiary)' }}>{stopajTitle}</span>
+            <strong>
+              {req.stopaj_amount != null ? formatMoney(req.stopaj_amount) : '—'}
+              {req.stopaj_rate_bps === 0 && <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}> (ana mağaza muaf)</span>}
+            </strong>
+            <span style={{ color: 'var(--text-tertiary)' }}>Bayiye Net</span>
+            <strong style={{ color: 'var(--accent-primary)' }}>{req.payout_amount != null ? formatMoney(req.payout_amount) : '—'}</strong>
+            {req.work_done_at && (
+              <>
+                <span style={{ color: 'var(--text-tertiary)' }}>İş bitti</span>
+                <span>{formatDate(req.work_done_at)}</span>
+              </>
+            )}
+            {iyzico && (
+              <>
+                <span style={{ color: 'var(--text-tertiary)' }}>iyzico onayı açılır</span>
+                <span>{req.release_at ? formatDate(req.release_at) : 'İş bitince (montaj yapıldı / tamamlandı) hesaplanır'}</span>
+              </>
+            )}
+          </div>
+          {req.payout_failure && (
+            <div style={{ fontSize: 12, color: 'var(--accent-danger)' }}>Onay hatası: {req.payout_failure}</div>
+          )}
           {payoutPaid && (
             <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
-              {req.payout_reference ? `Transfer ref: ${req.payout_reference}` : 'Referans girilmedi'}
+              {req.payout_reference ? `Transfer ref: ${req.payout_reference}` : iyzico ? "iyzico'da onaylandı" : 'Referans girilmedi'}
               {req.payout_paid_at ? ` · ${formatDate(req.payout_paid_at)}` : ''}
             </div>
           )}
           <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            {payoutPaid ? (
+            {payoutPaid || req.escrow_status === 'released' ? (
               <span style={{ fontSize: 13, color: 'var(--accent-success)', fontWeight: 600 }}>
-                ✓ Bayiye ödeme aktarıldı.
+                {iyzico ? "✓ iyzico onayı verildi; iyzico bayinin payını hesabına aktarır." : '✓ Bayiye ödeme aktarıldı.'}
               </span>
+            ) : iyzico ? (
+              <>
+                <button
+                  className="btn btn--primary btn--sm"
+                  disabled={busy || !iyzicoApprovable || !req.seller_id}
+                  onClick={onPayout}
+                  title={iyzicoBlockReason}
+                >
+                  iyzico onayı ver (hakedişi serbest bırak)
+                </button>
+                {iyzicoBlockReason && (
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{iyzicoBlockReason}</span>
+                )}
+                {!iyzicoBlockReason && (
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                    Onay saatlik olarak otomatik de çalışır; elle vermek beklemeyi kısaltır.
+                  </span>
+                )}
+              </>
             ) : (
               <>
                 <input
@@ -814,11 +968,11 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
                   onClick={onPayout}
                   title={req.payout_status !== 'eligible' ? 'Bakiye tahsil edilip montaj yapıldığında aktifleşir.' : ''}
                 >
-                  Bayiye Aktarıldı Olarak Kaydet
+                  Bayiye havale yapıldı olarak kaydet
                 </button>
               </>
             )}
-            {req.payout_status === 'pending' && (
+            {!iyzico && req.payout_status === 'pending' && (
               <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
                 Bakiye tahsil edilip montaj yapıldığında (veya iş tamamlandığında) hakediş açılır.
               </span>
@@ -851,6 +1005,12 @@ function JobBody({ req, sellers, sellerName, busy, onPatch, onAssign, onPayment,
 }
 
 // ───────────────────────── Küçük yardımcılar ─────────────────────────
+
+/** Bayi hakedişi iyzico onayıyla mı serbest bırakılır (kartla ödenmiş iş)? */
+function isIyzicoJob(r: ServiceJob): boolean {
+  if (r.payout_rail) return r.payout_rail === 'iyzico'
+  return (r.payments ?? []).some((p) => p.method === 'iyzico')
+}
 
 const panel: React.CSSProperties = {
   display: 'flex',

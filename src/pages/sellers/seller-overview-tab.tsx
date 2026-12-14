@@ -60,7 +60,7 @@ export function OverviewTab({ data, products, returns, rating }: {
       <div className="card" style={{ padding: '16px 20px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
         <Percent size={18} style={{ color: 'var(--accent-primary)', flexShrink: 0, marginTop: 2 }} />
         <div style={{ fontSize: '0.85rem', lineHeight: 1.6 }}>
-          <strong>Komisyon önceliği:</strong> Bir kalemin komisyonu önce ürünün <Link to="/commission-rules" style={{ color: 'var(--accent-primary)' }}>kategori kuralından</Link> belirlenir;
+          <strong>Komisyon önceliği:</strong> Standart komisyon tüm kategorilerde %8 + KDV'dir. Bir kalemin komisyonu önce ürünün <Link to="/commission-rules" style={{ color: 'var(--accent-primary)' }}>istisnai kategori kuralından</Link> belirlenir;
           kategori kuralı yoksa bu satıcının sabit oranı (<strong>{bpsLabel(data.seller.commission_rate_bps)}</strong>) uygulanır.
           Ana mağaza ürünleri komisyonsuzdur (%0). Satıcının sabit oranını <em>Bilgiler & Ayarlar</em> sekmesinden değiştirebilirsiniz.
         </div>

@@ -12,6 +12,7 @@ import { useToast } from '../../components/ui/toast-context'
 import { api, ApiError } from '../../lib/api'
 import { formatMoney, formatDateShort } from '../../lib/format'
 import { subOrderStage, sellerPayoutStatus } from '../../lib/statusLabels'
+import { stopajLabel } from '../../lib/service-payment'
 import type { SellerOrdersPage, PayRun } from './seller-detail-types'
 import { Kpi } from './seller-detail-ui'
 
@@ -40,6 +41,8 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
   const summary = data?.summary
   const cur = summary?.currency_code
   const eligible = summary?.eligible_balance ?? 0
+  // Ana mağaza stopajdan muaf (oran 0); etikette yine de platform oranı gösterilir.
+  const stopajTitle = stopajLabel(summary?.stopaj_rate_bps)
 
   function refresh() {
     qc.invalidateQueries({ queryKey: ['seller-orders', sellerId] })
@@ -81,8 +84,10 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
   return (
     <div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginBottom: '20px' }}>
-        <Kpi label="Net Hakediş" value={formatMoney(summary?.total_earning, cur)} sub="Komisyon, iade ve kargo sonrası" />
+        <Kpi label="Net Hakediş" value={formatMoney(summary?.total_earning, cur)} sub="Komisyon, iade, kargo ve stopaj sonrası" />
         <Kpi label="Toplam Komisyon" value={formatMoney(summary?.total_commission, cur)} />
+        <Kpi label={stopajTitle} value={formatMoney(summary?.total_stopaj ?? 0, cur)}
+          sub={summary?.stopaj_rate_bps === 0 ? 'Ana mağaza stopajdan muaf' : 'KDV hariç mal bedeli üzerinden'} />
         <Kpi label="İade Edilen" value={formatMoney(summary?.total_returned, cur)} />
         <Kpi label="Hakediş Bekleyen" value={formatMoney(summary?.pending_balance, cur)} />
         <Kpi label="Ödenebilir" value={formatMoney(eligible, cur)} highlight />
@@ -126,7 +131,7 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
             <div className="table-container animate-fadeIn" style={{ opacity: isFetching ? 0.7 : 1 }}>
               <table>
                 <thead>
-                  <tr><th>#</th><th>Adet</th><th>Ara Toplam</th><th>Komisyon</th><th>Kargo Gideri</th><th>Hakediş</th><th>Kargo</th><th>Ödeme</th></tr>
+                  <tr><th>#</th><th>Adet</th><th>Ara Toplam</th><th>Komisyon</th><th>{stopajTitle}</th><th>Kargo Gideri</th><th>Hakediş</th><th>Kargo</th><th>Ödeme</th></tr>
                 </thead>
                 <tbody>
                   {orders.map((o) => (
@@ -135,6 +140,12 @@ export function OrdersTab({ sellerId, sellerName }: { sellerId: string; sellerNa
                       <td className="muted">{o.item_count}</td>
                       <td className="nowrap">{formatMoney(o.subtotal, o.currency_code)}</td>
                       <td className="nowrap">{formatMoney(o.commission_amount, o.currency_code)}</td>
+                      <td className="nowrap">
+                        {formatMoney((o.stopaj_amount ?? 0) - (o.returned_stopaj ?? 0), o.currency_code)}
+                        {(o.returned_stopaj ?? 0) > 0 && (
+                          <div className="muted" style={{ fontSize: '0.72rem' }}>İadeyle geri: {formatMoney(o.returned_stopaj, o.currency_code)}</div>
+                        )}
+                      </td>
                       <td className="nowrap muted">{o.cargo_fee > 0 ? formatMoney(o.cargo_fee, o.currency_code) : '—'}</td>
                       <td className="nowrap" style={{ fontWeight: 600 }}>{formatMoney(o.due, o.currency_code)}</td>
                       <td>

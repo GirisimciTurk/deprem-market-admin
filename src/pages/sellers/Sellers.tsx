@@ -57,7 +57,7 @@ const EMPTY_FORM: SellerForm = {
   tax_office: '',
   iban: '',
   account_holder: '',
-  commission_rate: 10,
+  commission_rate: 8,
   status: 'active',
 }
 
@@ -474,7 +474,7 @@ export default function Sellers() {
             <Field label="Vergi Dairesi">
               <input value={form.tax_office} onChange={(e) => setForm({ ...form, tax_office: e.target.value })} />
             </Field>
-            <Field label={editing?.is_house ? 'Komisyon (%) — ana mağaza her zaman %0' : 'Komisyon (%)'}>
+            <Field label={editing?.is_house ? 'Komisyon (%) — ana mağaza her zaman %0' : 'Komisyon (%) — standart %8 + KDV'}>
               <input
                 type="number"
                 min={0}

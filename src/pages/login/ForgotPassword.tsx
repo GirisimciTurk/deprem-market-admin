@@ -35,7 +35,7 @@ export default function ForgotPassword() {
         <div className="login__brand">
           <img
             src="/images/depremtek-logo.webp"
-            alt="depremTek"
+            alt="depremtek.com"
             className="login__brand-logo"
           />
           <div>

@@ -130,6 +130,18 @@ const SERVICE_PAYOUT_STATUS: Record<string, StatusMeta> = {
   paid: { label: 'Bayiye Aktarıldı', variant: 'success' },
 }
 
+// Hizmet işinin iyzico emanet (escrow) durumu: kartla ödenen tutar onaylanana dek iyzico'da durur.
+const SERVICE_ESCROW_STATUS: Record<string, StatusMeta> = {
+  none: { label: 'Kartla ödeme yok', variant: 'neutral' },
+  held: { label: "iyzico'da tutuluyor (iş sürüyor)", variant: 'info' },
+  waiting_window: { label: 'İş bitti, iptal/iade süresi işliyor', variant: 'warning' },
+  releasing: { label: 'Onay işleniyor', variant: 'info' },
+  released: { label: 'Onaylandı – satıcıya aktarılıyor', variant: 'success' },
+  refunding: { label: 'İade ediliyor', variant: 'warning' },
+  refunded: { label: 'Müşteriye iade edildi', variant: 'neutral' },
+  failed: { label: 'Onay başarısız', variant: 'danger' },
+}
+
 // Uzman kartına bırakılan talep: uzman okur ve kapatır, gönderen geri çeker.
 const EXPERT_REQUEST_STATUS: Record<string, StatusMeta> = {
   new: { label: 'Yeni', variant: 'info' },
@@ -214,6 +226,7 @@ export const serviceRequestStatus = (s?: string) => lookup(SERVICE_REQUEST_STATU
 export const servicePaymentStatus = (s?: string) => lookup(SERVICE_PAYMENT_STATUS, s)
 export const serviceOfferDecision = (s?: string) => lookup(SERVICE_OFFER_DECISION, s)
 export const servicePayoutStatus = (s?: string) => lookup(SERVICE_PAYOUT_STATUS, s)
+export const serviceEscrowStatus = (s?: string) => lookup(SERVICE_ESCROW_STATUS, s)
 export const subOrderStage = (s?: string) => lookup(SUB_ORDER_STAGE, s)
 export const sellerPayoutStatus = (s?: string) => lookup(SELLER_PAYOUT_STATUS, s)
 export const expertRequestStatus = (s?: string) => lookup(EXPERT_REQUEST_STATUS, s)

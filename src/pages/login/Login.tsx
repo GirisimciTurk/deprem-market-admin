@@ -40,15 +40,15 @@ export default function Login() {
     <div className="login">
       <form className="login__card" onSubmit={handleSubmit}>
         <div className="login__brand">
-          {/* depremTek resmi marka logosu (storefront ile ortak) */}
+          {/* depremtek.com resmi marka logosu (storefront ile ortak) */}
           <img
             src="/images/depremtek-logo.webp"
-            alt="depremTek"
+            alt="depremtek.com"
             className="login__brand-logo"
           />
           <div>
             <h1 className="login__title">Yönetim Paneli</h1>
-            <p className="login__subtitle">Deprem Market</p>
+            <p className="login__subtitle">depremtek.com</p>
           </div>
         </div>
 
