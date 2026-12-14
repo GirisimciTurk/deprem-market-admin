@@ -30,6 +30,7 @@ import { useToast } from '../../components/ui/toast-context'
 import { useDebounce } from '../../lib/useDebounce'
 import { api } from '../../lib/api'
 import { formatDate } from '../../lib/format'
+import { marketingConsentStatus } from '../../lib/marketing-consent'
 import type { StatusMeta } from '../../lib/statusLabels'
 import type { Seller, InviteResult } from '../sellers/seller-detail-types'
 
@@ -56,6 +57,9 @@ interface Application {
   contract_version: string
   /** Başvuranın verdiği pazarlamacı referans kodu; onayda satıcı o pazarlamacıya bağlanır. */
   ref_code: string
+  /** Ticari elektronik ileti izni: sözleşmeden ayrı, isteğe bağlı (dtm/marketing_consent.go). */
+  marketing_consent?: boolean
+  marketing_consent_at?: string | null
   status: AppStatus
   decision?: string
   reviewed_at?: string
@@ -440,6 +444,15 @@ export default function Resellers() {
                   {selectedApp.contract_accepted ? 'Onaylandı' : 'Onaylanmadı'}
                   {selectedApp.contract_version && (
                     <div className="muted" style={{ wordBreak: 'break-all' }}>{selectedApp.contract_version}</div>
+                  )}
+                </div>
+              </div>
+              <div>
+                <span className="muted" style={{ fontSize: '0.78rem', display: 'block' }}>Ticari Elektronik İleti İzni</span>
+                <div style={{ marginTop: '4px', fontSize: '0.8rem' }}>
+                  {marketingConsentStatus(selectedApp).label}
+                  {marketingConsentStatus(selectedApp).detail && (
+                    <div className="muted">{marketingConsentStatus(selectedApp).detail}</div>
                   )}
                 </div>
               </div>

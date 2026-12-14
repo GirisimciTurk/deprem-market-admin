@@ -2,6 +2,7 @@
  *  Tutarlar kuruş, oranlar baz puandır (`*_bps`, 1000 = %10). */
 
 import type { SellerOrderDelivery } from '../../lib/types'
+import type { MarketingConsentFields } from '../../lib/marketing-consent'
 
 /** Karne & Analitik sekmesinin ve başlıktaki puanın varsayılan analitik penceresi (gün). */
 export const PERFORMANCE_DAYS = 30
@@ -9,8 +10,8 @@ export const PERFORMANCE_DAYS = 30
 export type SellerStatus = 'pending' | 'active' | 'suspended'
 export type CarrierCode = 'yurtici' | 'mng' | 'ptt'
 
-/** GET /admin/v1/marketplace/sellers[/{id}] öğesi. */
-export interface Seller {
+/** GET /admin/v1/marketplace/sellers[/{id}] öğesi; ticari ileti izni salt okunurdur. */
+export interface Seller extends MarketingConsentFields {
   /** iyzico ödeme hesabının durumu (dtm/iyzico.go): missing | pending | ready | error. */
   payment_status?: string
   id: string

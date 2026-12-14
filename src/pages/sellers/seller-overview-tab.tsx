@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Package, ShoppingBag, Wallet, Star, Percent, Truck } from 'lucide-react'
+import { Package, ShoppingBag, Wallet, Star, Percent, Truck, Megaphone } from 'lucide-react'
 import { api } from '../../lib/api'
 import { formatMoney } from '../../lib/format'
+import { marketingConsentStatus, type MarketingConsentFields } from '../../lib/marketing-consent'
 import type { SellerDelivery } from '../../lib/types'
 import { LoadingState } from '../../components/ui/Spinner'
 import { ErrorState } from '../../components/ui/StateBox'
@@ -55,6 +56,8 @@ export function OverviewTab({ data, products, returns, rating }: {
       </div>
 
       <DeliveryCard sellerId={data.seller.id} currency={cur} />
+
+      <MarketingConsentCard seller={data.seller} />
 
       {/* Komisyon bilgi notu */}
       <div className="card" style={{ padding: '16px 20px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
@@ -125,6 +128,28 @@ function DeliveryCard({ sellerId, currency }: { sellerId: string; currency?: str
             )}
           </>
         )}
+    </div>
+  )
+}
+
+/** Ticari elektronik ileti izni (salt okunur; satıcı panelinden açılıp kapatılır). */
+function MarketingConsentCard({ seller }: { seller: MarketingConsentFields }) {
+  const st = marketingConsentStatus(seller)
+
+  return (
+    <div className="card" style={{ padding: '16px 20px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+      <Megaphone size={18} style={{ color: 'var(--accent-primary)', flexShrink: 0, marginTop: 2 }} />
+      <div style={{ fontSize: '0.85rem', lineHeight: 1.6, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <strong>Ticari Elektronik İleti İzni</strong>
+          <span className={`badge badge--${st.variant}`}>{st.label}</span>
+          {st.detail && <span className="muted">{st.detail}</span>}
+        </div>
+        <div className="muted" style={{ fontSize: '0.8rem' }}>
+          E-posta, telefon ve WhatsApp ile duyuru izni; sözleşmeden ayrıdır ve isteğe bağlıdır. Satıcı panelinden
+          açılıp kapatılır.
+        </div>
+      </div>
     </div>
   )
 }
